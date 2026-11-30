@@ -23,25 +23,18 @@ set (CMAKE_CXX_STANDARD 17)
 # Set WAMR_BUILD_TARGET, currently values supported:
 # "X86_64", "AMD_64", "X86_32", "AARCH64[sub]", "ARM[sub]", "THUMB[sub]",
 # "MIPS", "XTENSA", "RISCV64[sub]", "RISCV32[sub]"
-if (NOT DEFINED WAMR_BUILD_TARGET)
-  if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)")
-    set (WAMR_BUILD_TARGET "AARCH64")
-    if (NOT DEFINED WAMR_BUILD_SIMD)
-      set (WAMR_BUILD_SIMD 1)
-    endif ()
-  elseif (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv64")
-    set (WAMR_BUILD_TARGET "RISCV64")
-  elseif (CMAKE_SIZEOF_VOID_P EQUAL 8)
-    # Build as X86_64 by default in 64-bit platform
-    set (WAMR_BUILD_TARGET "X86_64")
-    if (NOT DEFINED WAMR_BUILD_SIMD)
-      set (WAMR_BUILD_SIMD 1)
-    endif ()
-  elseif (CMAKE_SIZEOF_VOID_P EQUAL 4)
-    # Build as X86_32 by default in 32-bit platform
-    set (WAMR_BUILD_TARGET "X86_32")
-  else ()
-    message(SEND_ERROR "Unsupported build target platform!")
+#
+# Auto-detection is centralized in build-scripts/detect_target.cmake so that
+# every platform / sample shares a single, consistent implementation. An
+# explicit `-DWAMR_BUILD_TARGET=...` is always preserved.
+include (${CMAKE_CURRENT_SOURCE_DIR}/../../../build-scripts/detect_target)
+
+# Per-target extras that depend on the detected target. AARCH64 and X86_64
+# enable SIMD by default.
+if (WAMR_BUILD_TARGET STREQUAL "AARCH64"
+    OR WAMR_BUILD_TARGET STREQUAL "X86_64")
+  if (NOT DEFINED WAMR_BUILD_SIMD)
+    set (WAMR_BUILD_SIMD 1)
   endif ()
 endif ()
 
