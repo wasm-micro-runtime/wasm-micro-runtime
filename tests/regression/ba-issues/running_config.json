@@ -2264,6 +2264,22 @@
                 "stdout content": "",
                 "description": "fd_readdir on a character device returns ENOTDIR instead of using the directory stream"
             }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                5235
+            ],
+            "runtime": "iwasm-default-wasi-disabled",
+            "file": "copy_stack_top_v128_overlap.wasm",
+            "mode": "fast-interp",
+            "options": "--heap-size=0 -f t",
+            "argument": "",
+            "expected return": {
+                "ret code": 0,
+                "stdout content": "0x2:i64",
+                "description": "copying a v128 stack value to an overlapping destination produces the lane value"
+            }
         }
     ]
 }
