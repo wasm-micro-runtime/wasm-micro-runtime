@@ -248,7 +248,7 @@ get_init_expr_size(const AOTCompContext *comp_ctx, const AOTCompData *comp_data,
         {
             uint32 i;
             WASMStructNewInitValues *struct_new_init_values =
-                (WASMStructNewInitValues *)expr->u.unary.v.data;
+                (WASMStructNewInitValues *)expr->u.unary.v.gc_init.data;
 
             /* type_index + field_count + fields */
             size += sizeof(uint32) + sizeof(uint32);
@@ -285,7 +285,7 @@ get_init_expr_size(const AOTCompContext *comp_ctx, const AOTCompData *comp_data,
         case INIT_EXPR_TYPE_ARRAY_NEW_FIXED:
         {
             WASMArrayNewInitValues *array_new_init_values =
-                (WASMArrayNewInitValues *)expr->u.unary.v.data;
+                (WASMArrayNewInitValues *)expr->u.unary.v.gc_init.data;
             WASMArrayType *array_type = NULL;
             uint32 value_count;
 
@@ -1868,7 +1868,7 @@ aot_emit_init_expr(uint8 *buf, uint8 *buf_end, uint32 *p_offset,
         {
             uint32 i;
             WASMStructNewInitValues *init_values =
-                (WASMStructNewInitValues *)expr->u.unary.v.data;
+                (WASMStructNewInitValues *)expr->u.unary.v.gc_init.data;
             WASMStructType *struct_type = NULL;
 
             EMIT_U32(init_values->type_idx);
@@ -1899,21 +1899,19 @@ aot_emit_init_expr(uint8 *buf, uint8 *buf_end, uint32 *p_offset,
             break;
         }
         case INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT:
-            EMIT_U32(expr->u.unary.v.type_index);
+            EMIT_U32(expr->u.unary.v.gc_init.type_index);
             break;
         case INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT:
         {
             WASMArrayType *array_type = NULL;
 
-            bh_assert(expr->u.unary.v.array_new_default.type_index
-                      < module->type_count);
-            array_type =
-                (WASMArrayType *)
-                    module->types[expr->u.unary.v.array_new_default.type_index];
+            bh_assert(expr->u.unary.v.gc_init.type_index < module->type_count);
+            array_type = (WASMArrayType *)
+                             module->types[expr->u.unary.v.gc_init.type_index];
 
             EMIT_U32(array_type->elem_type);
-            EMIT_U32(expr->u.unary.v.array_new_default.type_index);
-            EMIT_U32(expr->u.unary.v.array_new_default.length);
+            EMIT_U32(expr->u.unary.v.gc_init.type_index);
+            EMIT_U32(expr->u.unary.v.gc_init.length);
             break;
         }
         case INIT_EXPR_TYPE_ARRAY_NEW:
@@ -1921,7 +1919,7 @@ aot_emit_init_expr(uint8 *buf, uint8 *buf_end, uint32 *p_offset,
         {
             uint32 value_count, i, field_size;
             WASMArrayNewInitValues *init_values =
-                (WASMArrayNewInitValues *)expr->u.unary.v.data;
+                (WASMArrayNewInitValues *)expr->u.unary.v.gc_init.data;
             WASMArrayType *array_type = NULL;
 
             bh_assert(init_values->type_idx < module->type_count);
