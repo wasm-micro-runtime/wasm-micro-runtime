@@ -51,6 +51,10 @@ Runtime userspace workflows reuse one user worker. The fault suite owns its fata
 
 These skips retain their bodies and explanatory comments. Thread lifecycle and positive synchronization cases are enabled in both applicable contexts.
 
+### Pool reuse across generations
+
+The platform thread test keeps old joined handles while starting more worker generations than the pool has slots. Once a slot is reused, none of its old handles may join or detach the live replacement. The ARC userspace runtime test registers a one-slot worker pool once, then repeatedly starts WAMR, runs Wasm, creates and joins a user worker, and destroys WAMR without preparing the pools again.
+
 ## Running and inspecting results
 
 From `product-mini/platforms/zephyr`, use the Docker-backed wrapper:
