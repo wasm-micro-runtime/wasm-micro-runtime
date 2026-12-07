@@ -304,6 +304,8 @@ python3 build_and_run.py --no-docker --sim qemu_arc
 
 The summary reports line/branch coverage for `core/shared/platform/zephyr/`. Percentages are informational; Twister's exit status decides pass/fail. For artifact paths and focused measurement commands, see the [tests README](./tests/README.md#informational-coverage).
 
+On stock Zephyr v4.4.0 through v4.4.2, WAMR reacquires the mutex after a condition wait times out. If your kernel includes [the Zephyr backport](https://github.com/zephyrproject-rtos/zephyr/commit/2c0d3658f193) but still reports one of those versions, set `CONFIG_WAMR_CONDVAR_TIMEOUT_FIX_BACKPORTED=y` to avoid locking twice. This does not change the pinned 3.7.0 CI baseline.
+
 ## Adding a new sample
 
 1. Create a directory next to the existing samples with the usual Zephyr application layout: `CMakeLists.txt`, `prj.conf`, `src/`, and optionally `boards/<board-identifier>.conf`. Keep `CMakeLists.txt` to `find_package(Zephyr ...)`, `project(...)` and `target_sources(app ...)`; the runtime comes from the module, so nothing WAMR specific belongs there. If the application does need a path into the WAMR tree — a CMake module under `build-scripts/`, a source file under `core/` — take it from `${ZEPHYR_WASM_MICRO_RUNTIME_MODULE_DIR}`, never from a relative path that leaves this directory, which would only work inside the WAMR repository.

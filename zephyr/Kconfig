@@ -68,6 +68,13 @@ config WAMR_GLOBAL_HEAP_SIZE
 	help
 	  Size in bytes of the statically reserved runtime memory pool.
 
+config WAMR_CONDVAR_TIMEOUT_FIX_BACKPORTED
+	bool "Zephyr 4.4 kernel already reacquires the mutex on condvar timeout"
+	help
+	  Enable on a 4.4.0 through 4.4.2 kernel carrying Zephyr backport
+	  2c0d3658f193 or an equivalent fix. Leave disabled for the unmodified
+	  release tags. This setting has no effect outside that version range.
+
 config WAMR_USERSPACE_PARTITION
 	string "Memory partition for the runtime globals"
 	depends on USERSPACE
