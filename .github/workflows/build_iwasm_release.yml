@@ -26,6 +26,16 @@ on:
         description: upload binary assets to the URL of release
         type: string
         required: false
+      with_zip:
+        description: also package and upload a zip archive, in addition to tar.gz
+        type: boolean
+        required: false
+        default: false
+      with_gc_eh:
+        description: also build and upload the gc-eh variant
+        type: boolean
+        required: false
+        default: false
       ver_num:
         description: a semantic version number. it is required when `release` is true.
         type: string
@@ -95,11 +105,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     strategy:
       matrix:
-        include:
-          - build_options: $DEFAULT_BUILD_OPTIONS
-            suffix: ""
-          - build_options: $GC_EH_BUILD_OPTIONS
-            suffix: "-gc-eh"
+        include: ${{ fromJSON(inputs.with_gc_eh && '[{"build_options":"$DEFAULT_BUILD_OPTIONS","suffix":""},{"build_options":"$GC_EH_BUILD_OPTIONS","suffix":"-gc-eh"}]' || '[{"build_options":"$DEFAULT_BUILD_OPTIONS","suffix":""}]') }}
     permissions:
       contents: write # for uploading release artifacts
 
@@ -154,7 +160,9 @@ jobs:
         if: inputs.runner == 'windows-2022'
         run: |
           tar -czf iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.tar.gz iwasm.exe
-          Compress-Archive -Path iwasm.exe -DestinationPath iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.zip
+          if ('${{ inputs.with_zip }}' -eq 'true') {
+            Compress-Archive -Path iwasm.exe -DestinationPath iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.zip
+          }
           mv iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.* ../
         working-directory: ${{ inputs.cwd }}/build/Release
 
@@ -163,7 +171,9 @@ jobs:
         run: |
           # Follow the symlink to the actual binary file
           tar --dereference -czf iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.tar.gz iwasm
-          zip iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.zip iwasm
+          if [[ "${{ inputs.with_zip }}" == "true" ]]; then
+            zip iwasm${{ matrix.suffix }}-${{ inputs.ver_num }}-${{ inputs.runner }}.zip iwasm
+          fi
         working-directory: ${{ inputs.cwd }}/build
 
       - name: upload release tar.gz
@@ -178,6 +188,7 @@ jobs:
           asset_content_type: application/x-gzip
 
       - name: upload release zip
+        if: ${{ inputs.with_zip }}
         # TODO: actions/upload-release-asset is archived (read-only) and no longer maintained. Security or compatibility fixes will not land. Replace with `gh release upload`.
         uses: actions/upload-release-asset@e8f9f06c4b078e705bd2ea027f0926603fc9b4d5 # v1
         env:
