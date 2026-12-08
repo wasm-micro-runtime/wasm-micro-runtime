@@ -2480,6 +2480,7 @@ wasm_runtime_set_instruction_count_limit(WASMExecEnv *exec_env,
                                          int instructions_to_execute)
 {
     exec_env->instructions_to_execute = instructions_to_execute;
+    exec_env->metering_limit_changed = true;
 }
 #endif
 

@@ -7722,8 +7722,15 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             else
 #endif
             {
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+                exec_env->metering_limit_changed = false;
+#endif
                 wasm_interp_call_func_native(module, exec_env, cur_func,
                                              prev_frame);
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+                if (exec_env->metering_limit_changed)
+                    instructions_left = exec_env->instructions_to_execute;
+#endif
             }
 
 #if WASM_ENABLE_TAIL_CALL != 0 || WASM_ENABLE_GC != 0

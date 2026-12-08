@@ -90,6 +90,7 @@ typedef struct WASMExecEnv {
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
     /* instructions to execute */
     int instructions_to_execute;
+    bool metering_limit_changed;
 
     /* The wasm call which was suspended when the instruction limit was
        reached, so that it can be resumed by wasm_runtime_resume_wasm():

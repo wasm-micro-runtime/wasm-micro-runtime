@@ -1955,9 +1955,9 @@ wasm_runtime_set_native_stack_boundary(wasm_exec_env_t exec_env,
 /**
  * Set the instruction count limit to the execution environment.
  * By default the instruction count limit is -1, which means no limit.
- * However, if the instruction count limit is set to a positive value,
- * the execution will be terminated when the instruction count reaches
- * the limit, with the exception "instruction limit exceeded".
+ * A nonnegative limit stops interpreter execution when the budget reaches
+ * zero, with the exception "instruction limit exceeded". A native import
+ * can set the limit to zero to stop before the next guest instruction.
  *
  * The call which reached the limit may then be resumed, refer to
  * wasm_runtime_can_resume_wasm() and wasm_runtime_resume_wasm().
