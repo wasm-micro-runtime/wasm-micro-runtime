@@ -100,4 +100,6 @@ docker run --rm \
   --txt-metric line --txt -
 ```
 
-Run that filtering command from the repository root; use `--txt-metric branch` for branches. Focused and full-matrix percentages compile different source surfaces and cannot be compared directly. Native coverage does not measure userspace permissions or MPU isolation. AOT, alternate allocators, exhaustive platform API coverage, and physical-board testing remain outside this suite.
+Run that filtering command from the repository root; use `--txt-metric branch` for branches. Focused and full-matrix percentages compile different source surfaces and cannot be compared directly. Native coverage does not measure userspace permissions or MPU isolation.
+
+The kernel and stack-information scenarios check the stack-boundary API both without and with Zephyr's stack metadata. Both are included in a native platform API run. Use `--scenario wamr.zephyr.platform_api.kernel_stack_info` to run the latter alone.
