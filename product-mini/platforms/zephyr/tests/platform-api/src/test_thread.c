@@ -129,6 +129,13 @@ struct explicit_exit_state {
     int detach_result;
 };
 
+struct joined_reuse_state {
+    atomic_t ready;
+    atomic_t release;
+    atomic_t exited;
+    k_tid_t native;
+};
+
 struct platform_thread_fixture {
     struct thread_result result;
     struct thread_result results[4];
@@ -143,6 +150,7 @@ struct platform_thread_fixture {
     struct detach_after_exit_race_state detach_after_exit_race;
     struct detached_reuse_race_state detached_reuse_race;
     struct explicit_exit_state explicit_exit;
+    struct joined_reuse_state joined_reuse[WAMR_TEST_THREAD_COUNT + 1U];
     atomic_t child_exited;
 };
 
@@ -221,6 +229,22 @@ static void *
 return_argument(void *arg)
 {
     return arg;
+}
+
+static void *
+hold_replacement_generation(void *arg)
+{
+    struct joined_reuse_state *state = arg;
+    int64_t deadline = k_uptime_get() + 2 * THREAD_READY_TIMEOUT_MS;
+
+    state->native = k_current_get();
+    atomic_set(&state->ready, 1);
+    /* A broken stale join may wait for this worker: never hold it forever. */
+    while (!atomic_get(&state->release) && k_uptime_get() < deadline) {
+        k_sleep(K_MSEC(1));
+    }
+    atomic_set(&state->exited, 1);
+    return state;
 }
 
 static void *
@@ -709,6 +733,78 @@ WAMR_CONTEXT_TEST(platform_thread, test_worker_identity_is_creation_handle)
                   "native caller identity was accepted by worker join");
     zassert_equal(os_thread_detach(parent), BHT_ERROR,
                   "native caller identity was accepted by worker detach");
+}
+
+WAMR_CONTEXT_TEST(platform_thread,
+                  test_joined_handles_cannot_claim_live_replacement)
+{
+    korp_tid handles[ARRAY_SIZE(thread_fixture.joined_reuse)];
+    bool reused_slot = false;
+
+    /* Mutation caught: a JOINED handle aliasing later pool-slot occupants.
+     * Retain every old handle, not just the immediately preceding generation.
+     */
+    for (size_t i = 0U; i < ARRAY_SIZE(handles); i++) {
+        struct joined_reuse_state *state = &thread_fixture.joined_reuse[i];
+        int stale_joins[ARRAY_SIZE(handles)];
+        int stale_detaches[ARRAY_SIZE(handles)];
+        void *stale_outputs[ARRAY_SIZE(handles)];
+        void *actual = NULL;
+        bool ready;
+        bool still_live;
+        int wait_result;
+        int join_result = BHT_ERROR;
+
+        memset(state, 0, sizeof(*state));
+        zassert_equal(os_thread_create(&handles[i], hold_replacement_generation,
+                                       state, WAMR_TEST_THREAD_STACK_SIZE),
+                      BHT_OK, "generation %zu creation failed", i);
+        ready = wait_for_atomic_count(&state->ready, 1U);
+        if (ready) {
+            for (size_t stale = 0U; stale < i; stale++) {
+                stale_outputs[stale] = &handles[stale];
+                stale_joins[stale] =
+                    os_thread_join(handles[stale], &stale_outputs[stale]);
+                stale_detaches[stale] = os_thread_detach(handles[stale]);
+            }
+        }
+        still_live = !atomic_get(&state->exited);
+
+        /* Release and prove native termination before assertions or reuse.
+         * Native wait still works if a broken stale operation consumed
+         * metadata.
+         */
+        atomic_set(&state->release, 1);
+        wait_result =
+            ready
+                ? k_thread_join(state->native, K_MSEC(THREAD_READY_TIMEOUT_MS))
+                : wamr_zephyr_thread_test_wait(handles[i],
+                                               K_MSEC(THREAD_READY_TIMEOUT_MS));
+        if (wait_result == 0) {
+            join_result = os_thread_join(handles[i], &actual);
+        }
+        zassert_true(ready, "generation %zu did not report readiness", i);
+        zassert_equal(wait_result, 0, "generation %zu did not terminate", i);
+        zassert_equal(join_result, BHT_OK,
+                      "generation %zu lost valid join ownership", i);
+        zassert_equal_ptr(actual, state, "generation %zu lost its result", i);
+        zassert_true(still_live, "stale operation waited for generation %zu",
+                     i);
+        for (size_t stale = 0U; stale < i; stale++) {
+            zassert_equal(stale_joins[stale], BHT_ERROR,
+                          "stale generation %zu joined generation %zu", stale,
+                          i);
+            zassert_equal(stale_detaches[stale], BHT_ERROR,
+                          "stale generation %zu detached generation %zu", stale,
+                          i);
+            zassert_equal_ptr(stale_outputs[stale], &handles[stale],
+                              "stale join changed its output");
+            reused_slot |=
+                thread_fixture.joined_reuse[stale].native == state->native;
+        }
+    }
+
+    zassert_true(reused_slot, "test did not exercise physical slot reuse");
 }
 
 WAMR_CONTEXT_TEST(platform_thread, test_multiple_threads_leave_no_stale_state)
