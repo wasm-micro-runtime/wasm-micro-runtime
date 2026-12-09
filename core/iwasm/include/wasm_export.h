@@ -1956,8 +1956,27 @@ wasm_runtime_set_native_stack_boundary(wasm_exec_env_t exec_env,
  * Set the instruction count limit to the execution environment.
  * By default the instruction count limit is -1, which means no limit.
  * A nonnegative limit stops interpreter execution when the budget reaches
- * zero, with the exception "instruction limit exceeded". A native import
- * can set the limit to zero to stop before the next guest instruction.
+ * zero, with the exception "instruction limit exceeded". Each call and each
+ * resume starts with the limit as its budget.
+ *
+ * A native import may set the limit of the execution environment which
+ * calls it. The new limit replaces the budget left of the running call, and
+ * stays the limit of the later calls and resumes. With 0, the call stops
+ * before the next wasm instruction, and the host must set another limit
+ * before it resumes the call.
+ *
+ * A native import which also calls wasm must set the limit after that call
+ * returned: the nested call runs with the limit, so with 0 it fails at once
+ * and its exception ends the caller, and if the nested call itself calls a
+ * native import, the caller doesn't see a limit which was set before.
+ *
+ * A limit which a native import sets in a function of another module
+ * instance, imported with multi-module, only applies to that function. With
+ * 0, the call isn't suspended, it ends.
+ *
+ * The limit isn't accessed atomically: while a call runs in the execution
+ * environment, only the thread which runs it, e.g. in a native import, may
+ * set it.
  *
  * The call which reached the limit may then be resumed, refer to
  * wasm_runtime_can_resume_wasm() and wasm_runtime_resume_wasm().
