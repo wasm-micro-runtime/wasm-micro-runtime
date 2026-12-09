@@ -9,6 +9,8 @@
 #include "mem_alloc.h"
 #include "wasm_memory.h"
 
+#include <limits.h>
+
 #if WASM_ENABLE_SHARED_MEMORY != 0
 #include "../common/wasm_shared_memory.h"
 #endif
@@ -1589,6 +1591,21 @@ wasm_runtime_set_mem_bound_check_bytes(WASMMemoryInstance *memory,
 #endif
 }
 
+#if WASM_MEM_ALLOC_WITH_USAGE != 0
+/* The usage allocator callbacks take the size as an unsigned int. */
+static bool
+check_usage_alloc_size(uint64 size)
+{
+    if (size > (uint64)UINT_MAX) {
+        LOG_WARNING("Linear memory size %" PRIu64
+                    " exceeds allocator limit %u\n",
+                    size, UINT_MAX);
+        return false;
+    }
+    return true;
+}
+#endif
+
 static void
 wasm_munmap_linear_memory(void *mapped_mem, uint64 commit_size, uint64 map_size)
 {
@@ -1730,12 +1747,16 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
               <= GET_MAX_LINEAR_MEMORY_SIZE(memory->is_memory64));
 
 #if WASM_MEM_ALLOC_WITH_USAGE != 0
+    if (!check_usage_alloc_size(total_size_new)) {
+        ret = false;
+        goto return_func;
+    }
     if (!(memory_data_new =
               realloc_func(Alloc_For_LinearMemory, full_size_mmaped,
 #if WASM_MEM_ALLOC_WITH_USER_DATA != 0
                            allocator_user_data,
 #endif
-                           memory_data_old, total_size_new))) {
+                           memory_data_old, (unsigned int)total_size_new))) {
         ret = false;
         goto return_func;
     }
@@ -2097,11 +2118,14 @@ wasm_allocate_linear_memory(uint8 **data, bool is_shared_memory,
     if (map_size > 0) {
 #if WASM_MEM_ALLOC_WITH_USAGE != 0
         (void)wasm_mmap_linear_memory;
+        if (!check_usage_alloc_size(*memory_data_size)) {
+            return BHT_ERROR;
+        }
         if (!(*data = malloc_func(Alloc_For_LinearMemory,
 #if WASM_MEM_ALLOC_WITH_USER_DATA != 0
                                   allocator_user_data,
 #endif
-                                  *memory_data_size))) {
+                                  (unsigned int)*memory_data_size))) {
             return BHT_ERROR;
         }
 #else
