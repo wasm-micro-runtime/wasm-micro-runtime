@@ -6,6 +6,9 @@ if(NOT WAMR_UNIT_TEST_SUITE_ENABLED)
   return()
 endif()
 
+# Added before the options of this directory, which has its own ones
+add_subdirectory (gc)
+
 set (WAMR_BUILD_INSTRUCTION_METERING 1)
 # A call suspended in a function of another module instance is covered
 set (WAMR_BUILD_MULTI_MODULE 1)
