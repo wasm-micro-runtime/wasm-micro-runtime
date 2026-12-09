@@ -2264,6 +2264,22 @@
                 "stdout content": "",
                 "description": "fd_readdir on a character device returns ENOTDIR instead of using the directory stream"
             }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                5234
+            ],
+            "runtime": "iwasm-multi-memory-classic",
+            "file": "grow.wasm",
+            "mode": "classic-interp",
+            "options": "-f t",
+            "argument": "",
+            "expected return": {
+                "ret code": 0,
+                "stdout content": "0x0:i64",
+                "description": "the first grow of a non-default memory makes the added pages accessible"
+            }
         }
     ]
 }
