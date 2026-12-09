@@ -90,6 +90,9 @@ typedef struct WASMExecEnv {
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
     /* instructions to execute */
     int instructions_to_execute;
+    /* Set by wasm_runtime_set_instruction_count_limit(). The interpreters
+       clear it before they call a native import, to know whether they have
+       to read instructions_to_execute again when it returns */
     bool metering_limit_changed;
 
     /* The wasm call which was suspended when the instruction limit was
