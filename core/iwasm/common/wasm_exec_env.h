@@ -102,6 +102,10 @@ typedef struct WASMExecEnv {
     struct WASMFunctionInstance *metering_suspend_function;
     struct WASMModuleInstance *metering_suspend_module_inst;
 
+    /* The next exec env of the list of those which hold a call of
+       metering_suspend_module_inst suspended */
+    struct WASMExecEnv *metering_suspend_next;
+
     /* Set by wasm_runtime_call_wasm() and wasm_runtime_call_indirect()
        for the call they make: the calls which the runtime makes by itself,
        e.g. to the malloc function of the module, are never suspended */

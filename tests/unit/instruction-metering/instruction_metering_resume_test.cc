@@ -157,9 +157,11 @@ class InstructionMeteringResumeTest : public testing::Test
     virtual void SetUp()
     {
         memset(&init_args, 0, sizeof(RuntimeInitArgs));
-        init_args.mem_alloc_type = Alloc_With_Pool;
-        init_args.mem_alloc_option.pool.heap_buf = global_heap_buf;
-        init_args.mem_alloc_option.pool.heap_size = sizeof(global_heap_buf);
+        init_args.mem_alloc_type = get_mem_alloc_type();
+        if (init_args.mem_alloc_type == Alloc_With_Pool) {
+            init_args.mem_alloc_option.pool.heap_buf = global_heap_buf;
+            init_args.mem_alloc_option.pool.heap_size = sizeof(global_heap_buf);
+        }
         ASSERT_EQ(wasm_runtime_full_init(&init_args), true);
         ASSERT_TRUE(wasm_runtime_register_natives(
             "env", native_symbols,
@@ -189,6 +191,8 @@ class InstructionMeteringResumeTest : public testing::Test
             wasm_runtime_unload(module);
         wasm_runtime_destroy();
     }
+
+    virtual mem_alloc_type_t get_mem_alloc_type() { return Alloc_With_Pool; }
 
     /* The module which is loaded for the tests. */
     virtual const uint8_t *get_wasm_file(uint32_t *size)
@@ -582,4 +586,116 @@ TEST_F(InstructionMeteringAllocatorTest, call_made_by_runtime_is_not_suspended)
     EXPECT_NE(
         wasm_runtime_module_malloc_internal(module_inst, exec_env, 16, nullptr),
         0u);
+}
+
+/* The system allocator lets the sanitizers see the use of the memory of a
+   destroyed instance or exec env. */
+class InstructionMeteringDestroyTest : public InstructionMeteringResumeTest
+{
+  protected:
+    mem_alloc_type_t get_mem_alloc_type() override
+    {
+        return Alloc_With_System_Allocator;
+    }
+
+    /* Leave a call of the instance suspended in the exec env. */
+    void suspend(wasm_exec_env_t env)
+    {
+        wasm_function_inst_t func =
+            wasm_runtime_lookup_function(module_inst, "fib");
+        uint32_t argv[2] = { 15, 0 };
+
+        ASSERT_NE(func, nullptr);
+        wasm_runtime_clear_exception(module_inst);
+        wasm_runtime_set_instruction_count_limit(env, 50);
+        ASSERT_FALSE(wasm_runtime_call_wasm(env, func, 1, argv));
+        ASSERT_TRUE(wasm_runtime_can_resume_wasm(env));
+    }
+
+    void deinstantiate()
+    {
+        wasm_runtime_deinstantiate(module_inst);
+        module_inst = nullptr;
+    }
+
+    void destroy_exec_env()
+    {
+        wasm_runtime_destroy_exec_env(exec_env);
+        exec_env = nullptr;
+    }
+};
+
+TEST_F(InstructionMeteringDestroyTest, exec_env_destroyed_before_instance)
+{
+    suspend(exec_env);
+    destroy_exec_env();
+    deinstantiate();
+}
+
+TEST_F(InstructionMeteringDestroyTest, instance_destroyed_before_exec_env)
+{
+    suspend(exec_env);
+    deinstantiate();
+    destroy_exec_env();
+}
+
+TEST_F(InstructionMeteringDestroyTest, instance_destroyed_before_exec_envs)
+{
+    wasm_exec_env_t other_exec_envs[2];
+
+    suspend(exec_env);
+    for (wasm_exec_env_t &env : other_exec_envs) {
+        env = wasm_runtime_create_exec_env(module_inst, 8192);
+        ASSERT_NE(env, nullptr);
+        suspend(env);
+    }
+
+    /* Remove the one in the middle of the list first. */
+    wasm_runtime_destroy_exec_env(other_exec_envs[0]);
+    deinstantiate();
+    wasm_runtime_destroy_exec_env(other_exec_envs[1]);
+    destroy_exec_env();
+}
+
+TEST_F(InstructionMeteringDestroyTest, exec_env_outlives_its_instance)
+{
+    wasm_module_inst_t other_inst;
+    wasm_function_inst_t func;
+    uint32_t argv[2] = { 10, 0 };
+
+    suspend(exec_env);
+    deinstantiate();
+
+    /* It can be used again with another instance. */
+    other_inst =
+        wasm_runtime_instantiate(module, 8192, 0, error_buf, sizeof(error_buf));
+    ASSERT_NE(other_inst, nullptr) << error_buf;
+    wasm_runtime_set_module_inst(exec_env, other_inst);
+    EXPECT_FALSE(wasm_runtime_can_resume_wasm(exec_env));
+    /* With the thread manager, this also clears the termination flag which
+       the exception left in the exec env. */
+    wasm_runtime_clear_exception(other_inst);
+
+    func = wasm_runtime_lookup_function(other_inst, "count");
+    ASSERT_NE(func, nullptr);
+    wasm_runtime_set_instruction_count_limit(exec_env, -1);
+    EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func, 1, argv))
+        << wasm_runtime_get_exception(other_inst);
+    EXPECT_EQ(argv[0], 10u);
+
+    destroy_exec_env();
+    wasm_runtime_deinstantiate(other_inst);
+}
+
+TEST_F(InstructionMeteringDestroyTest, singleton_exec_env_with_suspended_call)
+{
+    wasm_exec_env_t singleton =
+        wasm_runtime_get_exec_env_singleton(module_inst);
+
+    ASSERT_NE(singleton, nullptr);
+    suspend(singleton);
+    suspend(exec_env);
+    /* The runtime destroys the singleton with the instance. */
+    deinstantiate();
+    destroy_exec_env();
 }

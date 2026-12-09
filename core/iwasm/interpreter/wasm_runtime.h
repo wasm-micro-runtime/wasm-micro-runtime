@@ -394,9 +394,9 @@ typedef struct WASMModuleInstanceExtra {
 #endif
 
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
-    /* The number of exec envs which hold a call of this instance
-       suspended by the instruction limit */
-    uint32 metering_suspended_call_count;
+    /* The exec envs which hold a call of this instance suspended by the
+       instruction limit, linked by metering_suspend_next */
+    struct WASMExecEnv *metering_suspended_exec_envs;
 #endif
 } WASMModuleInstanceExtra;
 
@@ -621,10 +621,18 @@ wasm_get_suspended_function(WASMExecEnv *exec_env);
 
 /**
  * Drop the call suspended by the instruction limit, if there is one, and
- * free its frames.
+ * free its frames. Nothing is done while a call runs in the exec env.
  */
 void
 wasm_discard_suspended_call(WASMExecEnv *exec_env);
+
+/**
+ * Like wasm_discard_suspended_call(), but drop the suspended call even if
+ * another call runs in the exec env. To be called before the exec env or
+ * the module instance of the suspended call is destroyed.
+ */
+void
+wasm_drop_suspended_call(WASMExecEnv *exec_env);
 
 /**
  * Resume the call suspended by the instruction limit, the results are

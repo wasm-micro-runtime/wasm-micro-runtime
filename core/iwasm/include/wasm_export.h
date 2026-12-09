@@ -865,6 +865,11 @@ wasm_runtime_get_running_mode(wasm_module_inst_t module_inst);
 /**
  * Deinstantiate a WASM module instance, destroy the resources.
  *
+ * The execution environments created for the instance aren't destroyed,
+ * except the singleton one, which the runtime manages. They may be
+ * destroyed before or after the instance. A call which one of them holds
+ * suspended by the instruction count limit is dropped.
+ *
  * @param module_inst the WASM module instance to destroy
  */
 WASM_RUNTIME_API_EXTERN void
@@ -973,6 +978,12 @@ wasm_runtime_create_exec_env(wasm_module_inst_t module_inst,
 
 /**
  * Destroy the execution environment.
+ *
+ * It may be destroyed before or after its module instance is
+ * deinstantiated. After the instance is deinstantiated, the execution
+ * environment must not be used to run or resume wasm code, unless another
+ * instance was set to it with wasm_runtime_set_module_inst(). A call which
+ * it holds suspended by the instruction count limit is dropped.
  *
  * @param exec_env the execution environment to destroy
  */
@@ -1984,8 +1995,9 @@ wasm_runtime_can_resume_wasm(wasm_exec_env_t exec_env);
  * limit is reached again, the call can be resumed again.
  *
  * The call is kept until another function is called with the execution
- * environment, or until the execution environment is destroyed, after
- * what it can't be resumed any more.
+ * environment, or until the execution environment is destroyed or the
+ * module instance of the call is deinstantiated, after what it can't be
+ * resumed any more.
  *
  * As long as the call is kept, the runtime doesn't call the malloc and
  * free functions which the module may export, since the call may be

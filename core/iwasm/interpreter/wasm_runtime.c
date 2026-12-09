@@ -3405,6 +3405,12 @@ wasm_deinstantiate(WASMModuleInstance *module_inst, bool is_sub_inst)
         wasm_exec_env_destroy(module_inst->exec_env_singleton);
     }
 
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+    /* The exec envs which outlive the instance mustn't refer to it */
+    while (module_inst->e->metering_suspended_exec_envs)
+        wasm_drop_suspended_call(module_inst->e->metering_suspended_exec_envs);
+#endif
+
 #if WASM_ENABLE_DEBUG_INTERP != 0                         \
     || (WASM_ENABLE_FAST_JIT != 0 && WASM_ENABLE_JIT != 0 \
         && WASM_ENABLE_LAZY_JIT != 0)
@@ -3702,6 +3708,22 @@ call_wasm_with_hw_bound_check(WASMModuleInstance *module_inst,
 #endif
 
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
+/* Remove the exec env from the list of the instance of its suspended
+   call */
+static void
+unlink_suspended_exec_env(WASMExecEnv *exec_env)
+{
+    WASMExecEnv **p_exec_env = &exec_env->metering_suspend_module_inst->e
+                                    ->metering_suspended_exec_envs;
+
+    while (*p_exec_env != exec_env)
+        p_exec_env = &(*p_exec_env)->metering_suspend_next;
+
+    *p_exec_env = exec_env->metering_suspend_next;
+    exec_env->metering_suspend_next = NULL;
+    exec_env->metering_suspend_module_inst = NULL;
+}
+
 bool
 wasm_interp_suspend_call(WASMExecEnv *exec_env, WASMFunctionInstance *function,
                          WASMInterpFrame *frame, bool is_resumed)
@@ -3722,7 +3744,9 @@ wasm_interp_suspend_call(WASMExecEnv *exec_env, WASMFunctionInstance *function,
     exec_env->metering_suspend_base_frame = frame;
     exec_env->metering_suspend_function = function;
     exec_env->metering_suspend_module_inst = module_inst;
-    module_inst->e->metering_suspended_call_count++;
+    exec_env->metering_suspend_next =
+        module_inst->e->metering_suspended_exec_envs;
+    module_inst->e->metering_suspended_exec_envs = exec_env;
 
 #if WASM_ENABLE_DUMP_CALL_STACK != 0
     /* Dump the call stack like for the other exceptions, but only the
@@ -3761,7 +3785,7 @@ is_instruction_limit_exception(const char *exception)
 static bool
 is_module_allocator_suspended(WASMModuleInstance *module_inst)
 {
-    return module_inst->e->metering_suspended_call_count > 0;
+    return module_inst->e->metering_suspended_exec_envs != NULL;
 }
 
 WASMFunctionInstance *
@@ -3776,16 +3800,25 @@ wasm_get_suspended_function(WASMExecEnv *exec_env)
 }
 
 void
-wasm_discard_suspended_call(WASMExecEnv *exec_env)
+wasm_drop_suspended_call(WASMExecEnv *exec_env)
 {
-    if (wasm_get_suspended_function(exec_env)) {
-        exec_env->metering_suspend_frame = NULL;
-        exec_env->metering_suspend_module_inst->e
-            ->metering_suspended_call_count--;
-        /* Free the frames of the call */
+    if (!exec_env->metering_suspend_module_inst)
+        return;
+
+    unlink_suspended_exec_env(exec_env);
+    exec_env->metering_suspend_frame = NULL;
+    /* Free the frames of the call, unless the frames of a running call are
+       on top of them */
+    if (!wasm_exec_env_get_cur_frame(exec_env))
         exec_env->wasm_stack.top =
             (uint8 *)exec_env->metering_suspend_base_frame;
-    }
+}
+
+void
+wasm_discard_suspended_call(WASMExecEnv *exec_env)
+{
+    if (!wasm_exec_env_get_cur_frame(exec_env))
+        wasm_drop_suspended_call(exec_env);
 }
 
 bool
@@ -3832,7 +3865,7 @@ wasm_resume_function(WASMExecEnv *exec_env, unsigned argc, uint32 argv[])
 
     /* The call isn't suspended while it runs, it is counted again by
        wasm_interp_suspend_call if it reaches the limit again */
-    exec_env->metering_suspend_module_inst->e->metering_suspended_call_count--;
+    unlink_suspended_exec_env(exec_env);
 
     exec_env->metering_resuming = true;
     interp_call_wasm(module_inst, exec_env, NULL, argc, argv);
