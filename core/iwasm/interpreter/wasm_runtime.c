@@ -2254,6 +2254,22 @@ wasm_traverse_gc_rootset(WASMExecEnv *exec_env, void *heap)
     if (!ret)
         return ret;
 
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+    {
+        /* The heap only knows one exec env. The frames of the calls
+           suspended in the other exec envs of the instance are roots
+           too. */
+        WASMExecEnv *suspended;
+
+        for (suspended = module_inst->e->metering_suspended_exec_envs;
+             suspended; suspended = suspended->metering_suspend_next) {
+            if (suspended != exec_env
+                && !wasm_interp_traverse_gc_rootset(suspended, heap))
+                return false;
+        }
+    }
+#endif
+
     return wasm_interp_traverse_gc_rootset(exec_env, heap);
 }
 #endif /* end of WASM_ENABLE_GC != 0 */

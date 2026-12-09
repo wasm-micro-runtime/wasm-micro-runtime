@@ -76,7 +76,12 @@ class InstructionMeteringGCTest : public testing::Test
 
     wasm_struct_obj_t new_box(int32_t content)
     {
-        wasm_struct_obj_t box = wasm_struct_obj_new_with_typeidx(exec_env, 0);
+        return new_box(exec_env, content);
+    }
+
+    wasm_struct_obj_t new_box(wasm_exec_env_t env, int32_t content)
+    {
+        wasm_struct_obj_t box = wasm_struct_obj_new_with_typeidx(env, 0);
         wasm_value_t value;
 
         if (box) {
@@ -88,10 +93,12 @@ class InstructionMeteringGCTest : public testing::Test
 
     /* Allocate far more than the size of the GC heap, so that it is
        reclaimed several times. */
-    void allocate_garbage()
+    void allocate_garbage() { allocate_garbage(exec_env); }
+
+    void allocate_garbage(wasm_exec_env_t env)
     {
         for (int i = 0; i < 100000; i++)
-            ASSERT_NE(new_box(-1), nullptr);
+            ASSERT_NE(new_box(env, -1), nullptr);
     }
 
     uint8_t wasm_buf[sizeof(wasm_gc)];
@@ -135,4 +142,40 @@ TEST_F(InstructionMeteringGCTest, suspended_frames_are_gc_roots)
     /* Nothing refers to the object once the call has returned. */
     allocate_garbage();
     EXPECT_EQ(finalized, 1u);
+}
+
+TEST_F(InstructionMeteringGCTest,
+       frames_suspended_in_an_older_exec_env_are_gc_roots)
+{
+    wasm_function_inst_t func;
+    wasm_struct_obj_t box;
+    wasm_exec_env_t newer;
+    uint32_t argv[3] = { 0 }, finalized = 0;
+    uintptr_t ref;
+
+    func = wasm_runtime_lookup_function(module_inst, "count_then_read");
+    ASSERT_NE(func, nullptr);
+    box = new_box(1234);
+    ASSERT_NE(box, nullptr);
+    ASSERT_TRUE(wasm_obj_set_gc_finalizer(exec_env, (wasm_obj_t)box,
+                                          count_finalized, &finalized));
+
+    ref = (uintptr_t)box;
+    memcpy(argv, &ref, sizeof(ref));
+    argv[ref_cells] = 1000;
+    wasm_runtime_set_instruction_count_limit(exec_env, 100);
+    ASSERT_FALSE(wasm_runtime_call_wasm(exec_env, func, ref_cells + 1, argv));
+    ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+
+    /* The heap scans the exec env created last, which holds no frame. */
+    newer = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(newer, nullptr);
+    allocate_garbage(newer);
+    EXPECT_EQ(finalized, 0u);
+
+    wasm_runtime_set_instruction_count_limit(exec_env, -1);
+    ASSERT_TRUE(wasm_runtime_resume_wasm(exec_env, 1, argv))
+        << wasm_runtime_get_exception(module_inst);
+    EXPECT_EQ(argv[0], 1234u);
+    wasm_runtime_destroy_exec_env(newer);
 }
