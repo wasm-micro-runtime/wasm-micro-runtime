@@ -1999,6 +1999,11 @@ wasm_runtime_can_resume_wasm(wasm_exec_env_t exec_env);
  * module instance of the call is deinstantiated, after what it can't be
  * resumed any more.
  *
+ * The call can only be resumed with its own module instance. While another
+ * one is set to the execution environment with
+ * wasm_runtime_set_module_inst(), wasm_runtime_can_resume_wasm() returns
+ * false and this function fails, but the call is kept.
+ *
  * As long as the call is kept, the runtime doesn't call the malloc and
  * free functions which the module may export, since the call may be
  * suspended inside them: for such a module wasm_runtime_module_malloc()

@@ -3791,9 +3791,14 @@ is_module_allocator_suspended(WASMModuleInstance *module_inst)
 WASMFunctionInstance *
 wasm_get_suspended_function(WASMExecEnv *exec_env)
 {
-    /* The call can't be resumed while another call is running */
+    /* The call can't be resumed while another call is running, nor with
+       another module instance than its own, which the host may have set
+       to the exec env */
     if (!exec_env->metering_suspend_frame
-        || wasm_exec_env_get_cur_frame(exec_env))
+        || wasm_exec_env_get_cur_frame(exec_env)
+        || exec_env->module_inst
+               != (WASMModuleInstanceCommon *)
+                      exec_env->metering_suspend_module_inst)
         return NULL;
 
     return exec_env->metering_suspend_function;

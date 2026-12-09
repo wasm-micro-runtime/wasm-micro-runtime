@@ -493,6 +493,52 @@ TEST_F(InstructionMeteringResumeTest, call_in_another_module_cannot_be_resumed)
     wasm_runtime_unload(user);
 }
 
+TEST_F(InstructionMeteringResumeTest, resume_needs_the_instance_of_the_call)
+{
+    wasm_module_inst_t other_inst;
+    wasm_function_inst_t func;
+    uint32_t argv[2] = { 0 };
+
+    other_inst =
+        wasm_runtime_instantiate(module, 8192, 0, error_buf, sizeof(error_buf));
+    ASSERT_NE(other_inst, nullptr) << error_buf;
+
+    EXPECT_FALSE(call("count", 1000, 50, argv));
+    ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+    wasm_runtime_set_instruction_count_limit(exec_env, -1);
+
+    /* The frames of the call refer to the first instance. */
+    wasm_runtime_set_module_inst(exec_env, other_inst);
+    EXPECT_FALSE(wasm_runtime_can_resume_wasm(exec_env));
+    EXPECT_FALSE(wasm_runtime_resume_wasm(exec_env, 2, argv));
+    EXPECT_NE(strstr(wasm_runtime_get_exception(other_inst),
+                     "no suspended call to resume"),
+              nullptr);
+
+    /* The call is kept for its instance. */
+    wasm_runtime_set_module_inst(exec_env, module_inst);
+    ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+    EXPECT_TRUE(wasm_runtime_resume_wasm(exec_env, 2, argv))
+        << wasm_runtime_get_exception(module_inst);
+    EXPECT_EQ(argv[0], 1000u);
+
+    /* A call made with another instance drops it. */
+    EXPECT_FALSE(call("count", 1000, 50, argv));
+    wasm_runtime_set_module_inst(exec_env, other_inst);
+    wasm_runtime_clear_exception(other_inst);
+    wasm_runtime_set_instruction_count_limit(exec_env, -1);
+    func = wasm_runtime_lookup_function(other_inst, "count");
+    ASSERT_NE(func, nullptr);
+    argv[0] = 10;
+    EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func, 1, argv))
+        << wasm_runtime_get_exception(other_inst);
+    EXPECT_EQ(argv[0], 10u);
+    wasm_runtime_set_module_inst(exec_env, module_inst);
+    EXPECT_FALSE(wasm_runtime_can_resume_wasm(exec_env));
+
+    wasm_runtime_deinstantiate(other_inst);
+}
+
 class InstructionMeteringAllocatorTest : public InstructionMeteringResumeTest
 {
   protected:
