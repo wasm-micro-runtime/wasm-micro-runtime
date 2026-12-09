@@ -150,9 +150,13 @@ TEST_F(InstructionMeteringGCTest,
     wasm_function_inst_t func;
     wasm_struct_obj_t box;
     wasm_exec_env_t newer;
-    uint32_t argv[3] = { 0 }, finalized = 0;
+    uint32_t argv[3] = { 0 };
+    /* The box is still alive when the test body returns. The finalizer runs
+       when the instance is destroyed, so the counter must outlive the body. */
+    static uint32_t finalized;
     uintptr_t ref;
 
+    finalized = 0;
     func = wasm_runtime_lookup_function(module_inst, "count_then_read");
     ASSERT_NE(func, nullptr);
     box = new_box(1234);
