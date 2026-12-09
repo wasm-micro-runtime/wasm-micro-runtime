@@ -2254,6 +2254,22 @@ wasm_traverse_gc_rootset(WASMExecEnv *exec_env, void *heap)
     if (!ret)
         return ret;
 
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+    {
+        /* The heap only knows one exec env. The frames of the calls
+           suspended in the other exec envs of the instance are roots
+           too. */
+        WASMExecEnv *suspended;
+
+        for (suspended = module_inst->e->metering_suspended_exec_envs;
+             suspended; suspended = suspended->metering_suspend_next) {
+            if (suspended != exec_env
+                && !wasm_interp_traverse_gc_rootset(suspended, heap))
+                return false;
+        }
+    }
+#endif
+
     return wasm_interp_traverse_gc_rootset(exec_env, heap);
 }
 #endif /* end of WASM_ENABLE_GC != 0 */
@@ -3405,6 +3421,12 @@ wasm_deinstantiate(WASMModuleInstance *module_inst, bool is_sub_inst)
         wasm_exec_env_destroy(module_inst->exec_env_singleton);
     }
 
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+    /* The exec envs which outlive the instance mustn't refer to it */
+    while (module_inst->e->metering_suspended_exec_envs)
+        wasm_drop_suspended_call(module_inst->e->metering_suspended_exec_envs);
+#endif
+
 #if WASM_ENABLE_DEBUG_INTERP != 0                         \
     || (WASM_ENABLE_FAST_JIT != 0 && WASM_ENABLE_JIT != 0 \
         && WASM_ENABLE_LAZY_JIT != 0)
@@ -3701,6 +3723,191 @@ call_wasm_with_hw_bound_check(WASMModuleInstance *module_inst,
 #define interp_call_wasm wasm_interp_call_wasm
 #endif
 
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+/* Remove the exec env from the list of the instance of its suspended
+   call */
+static void
+unlink_suspended_exec_env(WASMExecEnv *exec_env)
+{
+    WASMExecEnv **p_exec_env = &exec_env->metering_suspend_module_inst->e
+                                    ->metering_suspended_exec_envs;
+
+    while (*p_exec_env != exec_env)
+        p_exec_env = &(*p_exec_env)->metering_suspend_next;
+
+    *p_exec_env = exec_env->metering_suspend_next;
+    exec_env->metering_suspend_next = NULL;
+    exec_env->metering_suspend_module_inst = NULL;
+}
+
+bool
+wasm_interp_suspend_call(WASMExecEnv *exec_env, WASMFunctionInstance *function,
+                         WASMInterpFrame *frame, bool is_resumed)
+{
+    WASMModuleInstance *module_inst =
+        (WASMModuleInstance *)exec_env->module_inst;
+    WASMInterpFrame *suspend_frame = exec_env->metering_suspend_frame;
+
+    /* The interpreter leaves the frame it recorded as the current one.
+       Another call may be suspended in the exec env, if this one was
+       made by the runtime itself, e.g. to allocate memory. */
+    if (!suspend_frame
+        || suspend_frame != wasm_exec_env_get_cur_frame(exec_env)
+        /* The interpreter wasn't run to resume the call */
+        || exec_env->metering_resuming)
+        return false;
+
+    exec_env->metering_suspend_base_frame = frame;
+    exec_env->metering_suspend_function = function;
+    exec_env->metering_suspend_module_inst = module_inst;
+    exec_env->metering_suspend_next =
+        module_inst->e->metering_suspended_exec_envs;
+    module_inst->e->metering_suspended_exec_envs = exec_env;
+
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+    /* Dump the call stack like for the other exceptions, but only the
+       first time: it would be dumped again each time the call is
+       resumed */
+    if (!is_resumed && wasm_interp_create_call_stack(exec_env)) {
+        wasm_interp_dump_call_stack(exec_env, true, NULL, 0);
+    }
+#else
+    (void)is_resumed;
+#endif
+
+    /* Keep the frames in the wasm stack */
+    wasm_exec_env_set_cur_frame(exec_env, frame->prev_frame);
+    return true;
+}
+
+/**
+ * Whether the exception, as copied by wasm_copy_exception, is the one
+ * which reports that the instruction limit is reached. Nothing else tells
+ * that the exception wasn't replaced since the call was suspended: it is
+ * set to the instance by the host, e.g. with wasm_runtime_terminate(), or
+ * by the other threads of the cluster.
+ */
+static bool
+is_instruction_limit_exception(const char *exception)
+{
+    return !strcmp(exception, "Exception: " INSTRUCTION_LIMIT_EXCEPTION);
+}
+
+/**
+ * Whether the malloc/free functions of the module can't be called for the
+ * runtime: a call suspended by the instruction limit may have stopped
+ * inside them, and they aren't reentrant.
+ */
+static bool
+is_module_allocator_suspended(WASMModuleInstance *module_inst)
+{
+    return module_inst->e->metering_suspended_exec_envs != NULL;
+}
+
+WASMFunctionInstance *
+wasm_get_suspended_function(WASMExecEnv *exec_env)
+{
+    /* The call can't be resumed while another call is running, nor with
+       another module instance than its own, which the host may have set
+       to the exec env */
+    if (!exec_env->metering_suspend_frame
+        || wasm_exec_env_get_cur_frame(exec_env)
+        || exec_env->module_inst
+               != (WASMModuleInstanceCommon *)
+                      exec_env->metering_suspend_module_inst)
+        return NULL;
+
+    return exec_env->metering_suspend_function;
+}
+
+void
+wasm_drop_suspended_call(WASMExecEnv *exec_env)
+{
+    if (!exec_env->metering_suspend_module_inst)
+        return;
+
+    unlink_suspended_exec_env(exec_env);
+    exec_env->metering_suspend_frame = NULL;
+    /* Free the frames of the call, unless the frames of a running call are
+       on top of them */
+    if (!wasm_exec_env_get_cur_frame(exec_env))
+        exec_env->wasm_stack.top =
+            (uint8 *)exec_env->metering_suspend_base_frame;
+}
+
+void
+wasm_discard_suspended_call(WASMExecEnv *exec_env)
+{
+    if (!wasm_exec_env_get_cur_frame(exec_env))
+        wasm_drop_suspended_call(exec_env);
+}
+
+bool
+wasm_resume_function(WASMExecEnv *exec_env, unsigned argc, uint32 argv[])
+{
+    WASMModuleInstance *module_inst =
+        (WASMModuleInstance *)exec_env->module_inst;
+    WASMFunctionInstance *function = wasm_get_suspended_function(exec_env);
+    WASMInterpFrame *base_frame = exec_env->metering_suspend_base_frame;
+    char buf[EXCEPTION_BUF_LEN];
+
+    if (!function) {
+        wasm_set_exception(module_inst, "no suspended call to resume");
+        return false;
+    }
+
+    if (wasm_copy_exception(module_inst, buf)
+        && !is_instruction_limit_exception(buf)) {
+        /* Another exception was thrown since the call was suspended,
+           e.g. the instance was terminated: don't hide it */
+        wasm_discard_suspended_call(exec_env);
+        return false;
+    }
+
+    if (argc < function->ret_cell_num) {
+        snprintf(buf, sizeof(buf),
+                 "invalid argument count %u, must be no smaller than %u", argc,
+                 (uint32)function->ret_cell_num);
+        wasm_set_exception(module_inst, buf);
+        wasm_discard_suspended_call(exec_env);
+        return false;
+    }
+
+#ifndef OS_ENABLE_HW_BOUND_CHECK
+    /* Set thread handle and stack boundary */
+    wasm_exec_env_set_thread_info(exec_env);
+#endif
+
+    /* Set exec env, so it can be later retrieved from instance */
+    module_inst->cur_exec_env = exec_env;
+
+    /* Clear the exception which reported the suspension */
+    wasm_set_exception(module_inst, NULL);
+
+    /* The call isn't suspended while it runs, it is counted again by
+       wasm_interp_suspend_call if it reaches the limit again */
+    unlink_suspended_exec_env(exec_env);
+
+    exec_env->metering_resuming = true;
+    interp_call_wasm(module_inst, exec_env, NULL, argc, argv);
+
+    if (exec_env->metering_resuming) {
+        /* The interpreter wasn't run, the call can't be continued */
+        exec_env->metering_resuming = false;
+        exec_env->metering_suspend_frame = NULL;
+    }
+
+    if (!exec_env->metering_suspend_frame) {
+        /* The call isn't suspended any more, ensure that its frames are
+           freed, they aren't if the interpreter wasn't run or was left
+           with a hardware trap */
+        exec_env->wasm_stack.top = (uint8 *)base_frame;
+    }
+
+    return !wasm_copy_exception(module_inst, NULL);
+}
+#endif /* end of WASM_ENABLE_INSTRUCTION_METERING != 0 */
+
 bool
 wasm_call_function(WASMExecEnv *exec_env, WASMFunctionInstance *function,
                    unsigned argc, uint32 argv[])
@@ -3842,6 +4049,13 @@ wasm_module_malloc_internal(WASMModuleInstance *module_inst,
         addr = mem_allocator_malloc(memory->heap_handle, (uint32)size);
     }
     else if (module_inst->e->malloc_function && module_inst->e->free_function) {
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+        if (is_module_allocator_suspended(module_inst)) {
+            LOG_WARNING("warning: can't call the malloc function of the "
+                        "module while a call is suspended");
+            return 0;
+        }
+#endif
         if (!execute_malloc_function(
                 module_inst, exec_env, module_inst->e->malloc_function,
                 module_inst->e->retain_function, size, &offset)) {
@@ -3972,6 +4186,14 @@ wasm_module_free_internal(WASMModuleInstance *module_inst,
         else if (module_inst->e->malloc_function
                  && module_inst->e->free_function && memory->memory_data <= addr
                  && addr < memory_data_end) {
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+            if (is_module_allocator_suspended(module_inst)) {
+                LOG_WARNING("warning: can't call the free function of the "
+                            "module while a call is suspended, the memory "
+                            "isn't freed");
+                return;
+            }
+#endif
             execute_free_function(module_inst, exec_env,
                                   module_inst->e->free_function, ptr);
         }

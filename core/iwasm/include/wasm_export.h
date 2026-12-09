@@ -865,6 +865,11 @@ wasm_runtime_get_running_mode(wasm_module_inst_t module_inst);
 /**
  * Deinstantiate a WASM module instance, destroy the resources.
  *
+ * The execution environments created for the instance aren't destroyed,
+ * except the singleton one, which the runtime manages. They may be
+ * destroyed before or after the instance. A call which one of them holds
+ * suspended by the instruction count limit is dropped.
+ *
  * @param module_inst the WASM module instance to destroy
  */
 WASM_RUNTIME_API_EXTERN void
@@ -973,6 +978,12 @@ wasm_runtime_create_exec_env(wasm_module_inst_t module_inst,
 
 /**
  * Destroy the execution environment.
+ *
+ * It may be destroyed before or after its module instance is
+ * deinstantiated. After the instance is deinstantiated, do not use the
+ * execution environment, except to destroy it or to set another instance
+ * with wasm_runtime_set_module_inst(). A call which it holds suspended by
+ * the instruction count limit is dropped.
  *
  * @param exec_env the execution environment to destroy
  */
@@ -1944,9 +1955,31 @@ wasm_runtime_set_native_stack_boundary(wasm_exec_env_t exec_env,
 /**
  * Set the instruction count limit to the execution environment.
  * By default the instruction count limit is -1, which means no limit.
- * However, if the instruction count limit is set to a positive value,
- * the execution will be terminated when the instruction count reaches
- * the limit.
+ * A nonnegative limit stops interpreter execution when the budget reaches
+ * zero, with the exception "instruction limit exceeded". Each call and each
+ * resume starts with the limit as its budget.
+ *
+ * A native import may set the limit of the execution environment which
+ * calls it. The new limit replaces the budget left of the running call, and
+ * stays the limit of the later calls and resumes. With 0, the call stops
+ * before the next wasm instruction, and the host must set another limit
+ * before it resumes the call.
+ *
+ * A native import which also calls wasm must set the limit after that call
+ * returned: the nested call runs with the limit, so with 0 it fails at once
+ * and its exception ends the caller, and if the nested call itself calls a
+ * native import, the caller doesn't see a limit which was set before.
+ *
+ * A limit which a native import sets in a function of another module
+ * instance, imported with multi-module, only applies to that function. With
+ * 0, the call isn't suspended, it ends.
+ *
+ * The limit isn't accessed atomically: while a call runs in the execution
+ * environment, only the thread which runs it, e.g. in a native import, may
+ * set it.
+ *
+ * The call which reached the limit may then be resumed, refer to
+ * wasm_runtime_can_resume_wasm() and wasm_runtime_resume_wasm().
  *
  * @param exec_env the execution environment
  * @param instruction_count the instruction count limit
@@ -1954,6 +1987,66 @@ wasm_runtime_set_native_stack_boundary(wasm_exec_env_t exec_env,
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_set_instruction_count_limit(wasm_exec_env_t exec_env,
                                          int instruction_count);
+
+/**
+ * Check whether the last wasm call made with the execution environment
+ * reached the instruction count limit and can be resumed with
+ * wasm_runtime_resume_wasm().
+ *
+ * A call which reached the limit can't be resumed if it was made from a
+ * native function, itself called by wasm code, or if the limit was reached
+ * in a function of another module instance: the call is then terminated
+ * like with any other exception. So are the calls which run in the other
+ * threads of the module instance, to which the exception is spread.
+ *
+ * @param exec_env the execution environment
+ *
+ * @return true if there is a call to resume, false otherwise
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_can_resume_wasm(wasm_exec_env_t exec_env);
+
+/**
+ * Resume the wasm call which reached the instruction count limit, from
+ * the instruction it stopped at. The exception of the module instance is
+ * cleared, and the instruction count limit which is set to the execution
+ * environment applies again, so it can be changed before resuming. If the
+ * limit is reached again, the call can be resumed again.
+ *
+ * The call is kept until another function is called with the execution
+ * environment, or until the execution environment is destroyed or the
+ * module instance of the call is deinstantiated, after what it can't be
+ * resumed any more.
+ *
+ * The call can only be resumed with its own module instance. While another
+ * one is set to the execution environment with
+ * wasm_runtime_set_module_inst(), wasm_runtime_can_resume_wasm() returns
+ * false and this function fails, but the call is kept.
+ *
+ * As long as the call is kept, the runtime doesn't call the malloc and
+ * free functions which the module may export, since the call may be
+ * suspended inside them: for such a module wasm_runtime_module_malloc()
+ * fails and wasm_runtime_module_free() doesn't free the memory. The
+ * memory allocated from the host managed heap isn't concerned.
+ *
+ * If this function fails for another reason than the instruction count
+ * limit, for instance because another exception was thrown in the module
+ * instance since the call was suspended, the call is terminated and
+ * wasm_runtime_can_resume_wasm() returns false.
+ *
+ * @param exec_env the execution environment of the call to resume
+ * @param argc the number of cells of argv, it must be no smaller than
+ *   the number of cells of the results of the called function
+ * @param argv the buffer to store the results of the called function,
+ *   in the same way than wasm_runtime_call_wasm() does
+ *
+ * @return true if the call completed, false otherwise and exception
+ *   will be thrown, the caller can call wasm_runtime_get_exception to get
+ *   the exception info.
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_resume_wasm(wasm_exec_env_t exec_env, uint32_t argc,
+                         uint32_t argv[]);
 
 /**
  * Dump runtime memory consumption, including:

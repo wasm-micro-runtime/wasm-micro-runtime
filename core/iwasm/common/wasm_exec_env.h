@@ -90,6 +90,36 @@ typedef struct WASMExecEnv {
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
     /* instructions to execute */
     int instructions_to_execute;
+    /* Set by wasm_runtime_set_instruction_count_limit(). The interpreters
+       clear it before they call a native import, to know whether they have
+       to read instructions_to_execute again when it returns */
+    bool metering_limit_changed;
+
+    /* The wasm call which was suspended when the instruction limit was
+       reached, so that it can be resumed by wasm_runtime_resume_wasm():
+       the top interpreter frame of the call, NULL if there is no such
+       call, the frame which wasm_interp_call_wasm allocated below the
+       frames of the call, the function which was called and its module
+       instance */
+    struct WASMInterpFrame *metering_suspend_frame;
+    struct WASMInterpFrame *metering_suspend_base_frame;
+    struct WASMFunctionInstance *metering_suspend_function;
+    struct WASMModuleInstance *metering_suspend_module_inst;
+
+    /* The next exec env of the list of those which hold a call of
+       metering_suspend_module_inst suspended */
+    struct WASMExecEnv *metering_suspend_next;
+
+    /* Set by wasm_runtime_call_wasm() and wasm_runtime_call_indirect()
+       for the call they make: the calls which the runtime makes by itself,
+       e.g. to the malloc function of the module, are never suspended */
+    bool metering_host_call;
+
+    /* Set for the next invocation of the interpreter only: whether it
+       has to resume the suspended call, and whether it is allowed to
+       suspend the call when the instruction limit is reached */
+    bool metering_resuming;
+    bool metering_can_suspend;
 #endif
 
 #if WASM_ENABLE_FAST_JIT != 0
