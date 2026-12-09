@@ -47,6 +47,7 @@ class InstructionMeteringGCTest : public testing::Test
     {
         RuntimeInitArgs init_args;
 
+        finalized = 0;
         memset(&init_args, 0, sizeof(RuntimeInitArgs));
         init_args.mem_alloc_type = Alloc_With_System_Allocator;
         ASSERT_EQ(wasm_runtime_full_init(&init_args), true);
@@ -101,6 +102,11 @@ class InstructionMeteringGCTest : public testing::Test
             ASSERT_NE(new_box(env, -1), nullptr);
     }
 
+    /* An object can outlive the test body: its finalizer runs in TearDown
+       when the instance is destroyed. Keep the counter in the fixture so
+       that the finalizer always writes to a live object. */
+    uint32_t finalized = 0;
+
     uint8_t wasm_buf[sizeof(wasm_gc)];
     char error_buf[256];
     wasm_module_t module = nullptr;
@@ -112,7 +118,7 @@ TEST_F(InstructionMeteringGCTest, suspended_frames_are_gc_roots)
 {
     wasm_function_inst_t func;
     wasm_struct_obj_t box;
-    uint32_t argv[3] = { 0 }, finalized = 0;
+    uint32_t argv[3] = { 0 };
     uintptr_t ref;
 
     func = wasm_runtime_lookup_function(module_inst, "count_then_read");
@@ -151,12 +157,8 @@ TEST_F(InstructionMeteringGCTest,
     wasm_struct_obj_t box;
     wasm_exec_env_t newer;
     uint32_t argv[3] = { 0 };
-    /* The box is still alive when the test body returns. The finalizer runs
-       when the instance is destroyed, so the counter must outlive the body. */
-    static uint32_t finalized;
     uintptr_t ref;
 
-    finalized = 0;
     func = wasm_runtime_lookup_function(module_inst, "count_then_read");
     ASSERT_NE(func, nullptr);
     box = new_box(1234);
