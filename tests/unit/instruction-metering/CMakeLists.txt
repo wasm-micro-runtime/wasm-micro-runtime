@@ -9,6 +9,8 @@ endif()
 set (WAMR_BUILD_INSTRUCTION_METERING 1)
 # A call suspended in a function of another module instance is covered
 set (WAMR_BUILD_MULTI_MODULE 1)
+# A native import reached by return_call can stop the call
+set (WAMR_BUILD_TAIL_CALL 1)
 
 include (../unit_common.cmake)
 

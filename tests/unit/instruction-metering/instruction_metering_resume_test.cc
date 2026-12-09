@@ -133,6 +133,74 @@ static const uint8_t wasm_allocator[] = {
     0x04, 0x00, 0x23, 0x01, 0x0B
 };
 
+/*
+ * (module
+ *   (type $result_i32 (func (result i32)))
+ *   (import "env" "park" (func $park (result i32)))
+ *   (import "env" "noop" (func $noop))
+ *   (table 1 funcref)
+ *   (elem (i32.const 0) $park)
+ *   (global $result (export "result") (mut i32) (i32.const 0))
+ *   (func (export "park_call") (param i32) (result i32)
+ *     (global.set $result (call $park))
+ *     (i32.add (global.get $result) (i32.const 1)))
+ *   (func (export "park_call_indirect") (param i32) (result i32)
+ *     (global.set $result (call_indirect (type $result_i32) (i32.const 0)))
+ *     (i32.add (global.get $result) (i32.const 1)))
+ *   (func $tail (result i32)
+ *     (return_call $park))
+ *   (func (export "park_return_call") (param i32) (result i32)
+ *     (global.set $result (call $tail))
+ *     (i32.add (global.get $result) (i32.const 1)))
+ *   (func (export "noop_loop") (param $n i32) (result i32)
+ *     (local $i i32)
+ *     (loop $top
+ *       (call $noop)
+ *       (local.set $i (i32.add (local.get $i) (i32.const 1)))
+ *       (br_if $top (i32.lt_u (local.get $i) (local.get $n))))
+ *     (local.get $i)))
+ */
+static const uint8_t wasm_park[] = {
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0D, 0x03, 0x60,
+    0x00, 0x01, 0x7F, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x02,
+    0x17, 0x02, 0x03, 0x65, 0x6E, 0x76, 0x04, 0x70, 0x61, 0x72, 0x6B, 0x00,
+    0x00, 0x03, 0x65, 0x6E, 0x76, 0x04, 0x6E, 0x6F, 0x6F, 0x70, 0x00, 0x01,
+    0x03, 0x06, 0x05, 0x02, 0x02, 0x00, 0x02, 0x02, 0x04, 0x04, 0x01, 0x70,
+    0x00, 0x01, 0x06, 0x06, 0x01, 0x7F, 0x01, 0x41, 0x00, 0x0B, 0x07, 0x4A,
+    0x05, 0x06, 0x72, 0x65, 0x73, 0x75, 0x6C, 0x74, 0x03, 0x00, 0x09, 0x70,
+    0x61, 0x72, 0x6B, 0x5F, 0x63, 0x61, 0x6C, 0x6C, 0x00, 0x02, 0x12, 0x70,
+    0x61, 0x72, 0x6B, 0x5F, 0x63, 0x61, 0x6C, 0x6C, 0x5F, 0x69, 0x6E, 0x64,
+    0x69, 0x72, 0x65, 0x63, 0x74, 0x00, 0x03, 0x10, 0x70, 0x61, 0x72, 0x6B,
+    0x5F, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6E, 0x5F, 0x63, 0x61, 0x6C, 0x6C,
+    0x00, 0x05, 0x09, 0x6E, 0x6F, 0x6F, 0x70, 0x5F, 0x6C, 0x6F, 0x6F, 0x70,
+    0x00, 0x06, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0B, 0x01, 0x00, 0x0A,
+    0x47, 0x05, 0x0B, 0x00, 0x10, 0x00, 0x24, 0x00, 0x23, 0x00, 0x41, 0x01,
+    0x6A, 0x0B, 0x0E, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x24, 0x00, 0x23,
+    0x00, 0x41, 0x01, 0x6A, 0x0B, 0x04, 0x00, 0x12, 0x00, 0x0B, 0x0B, 0x00,
+    0x10, 0x04, 0x24, 0x00, 0x23, 0x00, 0x41, 0x01, 0x6A, 0x0B, 0x19, 0x01,
+    0x01, 0x7F, 0x03, 0x40, 0x10, 0x01, 0x20, 0x01, 0x41, 0x01, 0x6A, 0x21,
+    0x01, 0x20, 0x01, 0x20, 0x00, 0x49, 0x0D, 0x00, 0x0B, 0x20, 0x01, 0x0B
+};
+
+/* The calls made to the native functions of wasm_park. */
+static uint32_t park_calls, noop_calls;
+
+/* An import which has nothing to give to the guest yet: it stops the call
+   and returns a value which the guest uses once it is resumed. */
+static int32_t
+park_wrapper(wasm_exec_env_t exec_env)
+{
+    park_calls++;
+    wasm_runtime_set_instruction_count_limit(exec_env, 0);
+    return 44;
+}
+
+static void
+noop_wrapper(wasm_exec_env_t exec_env)
+{
+    noop_calls++;
+}
+
 /* Call the wasm function "count" from a native function. */
 static int32_t
 call_count_wrapper(wasm_exec_env_t exec_env, int32_t n)
@@ -149,6 +217,8 @@ call_count_wrapper(wasm_exec_env_t exec_env, int32_t n)
 
 static NativeSymbol native_symbols[] = {
     { "call_count", (void *)call_count_wrapper, "(i)i", NULL },
+    { "park", (void *)park_wrapper, "()i", NULL },
+    { "noop", (void *)noop_wrapper, "()", NULL },
 };
 
 class InstructionMeteringResumeTest : public testing::Test
@@ -744,4 +814,93 @@ TEST_F(InstructionMeteringDestroyTest, singleton_exec_env_with_suspended_call)
     /* The runtime destroys the singleton with the instance. */
     deinstantiate();
     destroy_exec_env();
+}
+
+class InstructionMeteringImportTest : public InstructionMeteringResumeTest
+{
+  protected:
+    virtual void SetUp() override
+    {
+        park_calls = noop_calls = 0;
+        InstructionMeteringResumeTest::SetUp();
+    }
+
+    const uint8_t *get_wasm_file(uint32_t *size) override
+    {
+        *size = sizeof(wasm_park);
+        return wasm_park;
+    }
+
+    /* The global which the guest sets with the result of the import, as
+       its first instruction after it. */
+    int32_t guest_result()
+    {
+        wasm_global_inst_t global;
+
+        if (!wasm_runtime_get_export_global_inst(module_inst, "result",
+                                                 &global)) {
+            ADD_FAILURE() << "no result global";
+            return -1;
+        }
+        return *(int32_t *)global.global_data;
+    }
+
+    /* The import of the function sets the limit to 0. */
+    void check_stop_after_import(const char *name)
+    {
+        uint32_t argv[2] = { 0 };
+
+        EXPECT_FALSE(call(name, 0, -1, argv));
+        EXPECT_TRUE(limit_exceeded());
+        ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+        EXPECT_EQ(park_calls, 1u);
+        EXPECT_EQ(guest_result(), 0);
+
+        /* The limit set by the import still applies. */
+        EXPECT_FALSE(wasm_runtime_resume_wasm(exec_env, 2, argv));
+        EXPECT_TRUE(limit_exceeded());
+        ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+        EXPECT_EQ(guest_result(), 0);
+
+        wasm_runtime_set_instruction_count_limit(exec_env, 1000);
+        ASSERT_TRUE(wasm_runtime_resume_wasm(exec_env, 2, argv))
+            << wasm_runtime_get_exception(module_inst);
+        EXPECT_EQ(argv[0], 45u);
+        EXPECT_EQ(guest_result(), 44);
+        EXPECT_EQ(park_calls, 1u);
+    }
+};
+
+TEST_F(InstructionMeteringImportTest, stop_after_import_with_call)
+{
+    check_stop_after_import("park_call");
+}
+
+TEST_F(InstructionMeteringImportTest, stop_after_import_with_call_indirect)
+{
+    check_stop_after_import("park_call_indirect");
+}
+
+TEST_F(InstructionMeteringImportTest, stop_after_import_with_return_call)
+{
+    check_stop_after_import("park_return_call");
+}
+
+TEST_F(InstructionMeteringImportTest, import_keeps_the_budget_left)
+{
+    uint32_t argv[2] = { 0 };
+
+    /* The loop is much longer than the budget, which an import which
+       doesn't set the limit mustn't refill. */
+    EXPECT_FALSE(call("noop_loop", 100000, 1000, argv));
+    EXPECT_TRUE(limit_exceeded());
+    ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+    EXPECT_GT(noop_calls, 0u);
+    EXPECT_LT(noop_calls, 1000u);
+
+    wasm_runtime_set_instruction_count_limit(exec_env, -1);
+    ASSERT_TRUE(wasm_runtime_resume_wasm(exec_env, 2, argv))
+        << wasm_runtime_get_exception(module_inst);
+    EXPECT_EQ(argv[0], 100000u);
+    EXPECT_EQ(noop_calls, 100000u);
 }
