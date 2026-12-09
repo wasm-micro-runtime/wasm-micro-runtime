@@ -123,6 +123,7 @@ wamr_unit_test_get_current_run_mode(_unit_test_run_mode)
 message(STATUS "Unit test runtime mode: ${_unit_test_run_mode}")
 unset(_unit_test_run_mode)
 
+add_subdirectory(alloc-with-usage)
 add_subdirectory(exception-handling)
 add_subdirectory(gc)
 add_subdirectory(instruction-metering)
