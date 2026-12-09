@@ -182,6 +182,25 @@ static const uint8_t wasm_park[] = {
     0x01, 0x20, 0x01, 0x20, 0x00, 0x49, 0x0D, 0x00, 0x0B, 0x20, 0x01, 0x0B
 };
 
+/*
+ * (module
+ *   (func (export "count_then_echo")
+ *     (param $ref externref) (param $n i32) (result externref)
+ *     (local $i i32)
+ *     (loop $top
+ *       (local.set $i (i32.add (local.get $i) (i32.const 1)))
+ *       (br_if $top (i32.lt_u (local.get $i) (local.get $n))))
+ *     (local.get $ref)))
+ */
+static const uint8_t wasm_externref[] = {
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60,
+    0x02, 0x6F, 0x7F, 0x01, 0x6F, 0x03, 0x02, 0x01, 0x00, 0x07, 0x13, 0x01,
+    0x0F, 0x63, 0x6F, 0x75, 0x6E, 0x74, 0x5F, 0x74, 0x68, 0x65, 0x6E, 0x5F,
+    0x65, 0x63, 0x68, 0x6F, 0x00, 0x00, 0x0A, 0x19, 0x01, 0x17, 0x01, 0x01,
+    0x7F, 0x03, 0x40, 0x20, 0x02, 0x41, 0x01, 0x6A, 0x21, 0x02, 0x20, 0x02,
+    0x20, 0x01, 0x49, 0x0D, 0x00, 0x0B, 0x20, 0x00, 0x0B
+};
+
 /* The calls made to the native functions of wasm_park. */
 static uint32_t park_calls, noop_calls;
 
@@ -903,4 +922,72 @@ TEST_F(InstructionMeteringImportTest, import_keeps_the_budget_left)
         << wasm_runtime_get_exception(module_inst);
     EXPECT_EQ(argv[0], 100000u);
     EXPECT_EQ(noop_calls, 100000u);
+}
+
+/* The result conversion allocates a buffer, which the leak sanitizer only
+   sees with the system allocator. */
+class InstructionMeteringExternrefTest : public InstructionMeteringResumeTest
+{
+  protected:
+    static const uint32_t ref_cells = sizeof(uintptr_t) / sizeof(uint32_t);
+
+    mem_alloc_type_t get_mem_alloc_type() override
+    {
+        return Alloc_With_System_Allocator;
+    }
+
+    const uint8_t *get_wasm_file(uint32_t *size) override
+    {
+        *size = sizeof(wasm_externref);
+        return wasm_externref;
+    }
+
+    /* Call count_then_echo(ref, 100) and let it reach the limit. */
+    void suspend(void *ref, uint32_t *argv)
+    {
+        wasm_function_inst_t func =
+            wasm_runtime_lookup_function(module_inst, "count_then_echo");
+        uintptr_t value = (uintptr_t)ref;
+
+        ASSERT_NE(func, nullptr);
+        memcpy(argv, &value, sizeof(value));
+        argv[ref_cells] = 100;
+        wasm_runtime_clear_exception(module_inst);
+        wasm_runtime_set_instruction_count_limit(exec_env, 20);
+        ASSERT_FALSE(
+            wasm_runtime_call_wasm(exec_env, func, ref_cells + 1, argv));
+        ASSERT_TRUE(wasm_runtime_can_resume_wasm(exec_env));
+    }
+};
+
+TEST_F(InstructionMeteringExternrefTest, resume_converts_externref_result)
+{
+    static int object;
+    uint32_t argv[3] = { 0 }, runs = 0;
+    uintptr_t result = 0;
+    bool ok = false;
+
+    suspend(&object, argv);
+    /* The buffer of the resume doesn't have to hold the arguments. */
+    memset(argv, 0, sizeof(argv));
+    while (!ok && wasm_runtime_can_resume_wasm(exec_env)) {
+        ok = wasm_runtime_resume_wasm(exec_env, ref_cells, argv);
+        runs++;
+    }
+    ASSERT_TRUE(ok) << wasm_runtime_get_exception(module_inst);
+    EXPECT_GT(runs, 1u);
+    memcpy(&result, argv, sizeof(result));
+    EXPECT_EQ(result, (uintptr_t)&object);
+}
+
+TEST_F(InstructionMeteringExternrefTest, too_small_buffer_for_externref_result)
+{
+    static int object;
+    uint32_t argv[3] = { 0 };
+
+    suspend(&object, argv);
+    wasm_runtime_set_instruction_count_limit(exec_env, -1);
+    EXPECT_FALSE(wasm_runtime_resume_wasm(exec_env, ref_cells - 1, argv));
+    EXPECT_TRUE(has_exception("invalid argument count"));
+    EXPECT_FALSE(wasm_runtime_can_resume_wasm(exec_env));
 }

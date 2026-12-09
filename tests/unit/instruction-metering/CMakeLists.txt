@@ -11,6 +11,8 @@ set (WAMR_BUILD_INSTRUCTION_METERING 1)
 set (WAMR_BUILD_MULTI_MODULE 1)
 # A native import reached by return_call can stop the call
 set (WAMR_BUILD_TAIL_CALL 1)
+# The externref results of a resumed call are converted
+set (WAMR_BUILD_REF_TYPES 1)
 
 include (../unit_common.cmake)
 
