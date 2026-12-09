@@ -174,7 +174,8 @@ TEST_F(InstructionMeteringGCTest,
     EXPECT_EQ(finalized, 0u);
 
     wasm_runtime_set_instruction_count_limit(exec_env, -1);
-    ASSERT_TRUE(wasm_runtime_resume_wasm(exec_env, 1, argv))
+    /* EXPECT, not ASSERT: newer must be destroyed if the resume fails. */
+    EXPECT_TRUE(wasm_runtime_resume_wasm(exec_env, 1, argv))
         << wasm_runtime_get_exception(module_inst);
     EXPECT_EQ(argv[0], 1234u);
     wasm_runtime_destroy_exec_env(newer);
