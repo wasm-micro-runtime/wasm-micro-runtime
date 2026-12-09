@@ -981,8 +981,8 @@ wasm_runtime_create_exec_env(wasm_module_inst_t module_inst,
  *
  * It may be destroyed before or after its module instance is
  * deinstantiated. After the instance is deinstantiated, the execution
- * environment must not be used to run or resume wasm code, unless another
- * instance was set to it with wasm_runtime_set_module_inst(). A call which
+ * environment must not be used, except to be destroyed or to get another
+ * instance with wasm_runtime_set_module_inst(). A call which
  * it holds suspended by the instruction count limit is dropped.
  *
  * @param exec_env the execution environment to destroy

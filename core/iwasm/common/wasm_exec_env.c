@@ -93,6 +93,7 @@ wasm_exec_env_create_internal(struct WASMModuleInstanceCommon *module_inst,
     exec_env->metering_suspend_module_inst = NULL;
     exec_env->metering_suspend_next = NULL;
     exec_env->metering_host_call = false;
+    exec_env->metering_limit_changed = false;
     exec_env->metering_resuming = false;
     exec_env->metering_can_suspend = false;
 #endif
