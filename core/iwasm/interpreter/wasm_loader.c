@@ -10559,6 +10559,12 @@ reserve_block_ret(WASMLoaderContext *loader_ctx, uint8 opcode,
             if (opcode == WASM_OP_ELSE)
                 emit_label(opcode);
         }
+        else if (opcode != WASM_OP_ELSE) {
+            /* The result is in place. A br in the block left the offset of
+             * the block it branched to, which is not this one's when the
+             * end of this block can still be reached */
+            loader_ctx->dynamic_offset = block->dynamic_offset + cell;
+        }
         return true;
     }
 
@@ -10718,6 +10724,11 @@ reserve_block_ret(WASMLoaderContext *loader_ctx, uint8 opcode,
             emit_label(opcode);
 
         wasm_runtime_free(emit_data);
+    }
+
+    if (opcode != WASM_OP_ELSE) {
+        /* As above: the results, if any, are at the block's return address */
+        loader_ctx->dynamic_offset = dynamic_offset_org;
     }
 
     return true;
