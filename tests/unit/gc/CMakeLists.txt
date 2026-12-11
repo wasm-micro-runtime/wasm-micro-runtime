@@ -33,6 +33,7 @@ wamr_unit_test_copy_wasm_files(gc_test
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/global1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/nested_array_elem_any.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/nested_struct_field_any.wasm
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/br_on_cast_invalid_castflags.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/struct1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/struct2.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/struct3.wasm
