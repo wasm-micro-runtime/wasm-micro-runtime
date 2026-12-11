@@ -1883,6 +1883,14 @@
                         "stdout content": "0x0:i32",
                         "description": "a v128 local that is written while its previous value is on the stack"
                     }
+                },
+                {
+                    "options": "--heap-size=0 -f check-held-operands",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "operands that stay on the stack across a block with a branch out of an enclosing block"
+                    }
                 }
             ]
         },
@@ -1933,6 +1941,14 @@
                         "ret code": 0,
                         "stdout content": "0x0:i32",
                         "description": "GC build: a v128 local that is written while its previous value is on the stack"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-held-operands",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: operands that stay on the stack across a block with a branch out of an enclosing block"
                     }
                 }
             ]
@@ -1996,6 +2012,14 @@
                         "ret code": 0,
                         "stdout content": "0x0:i32",
                         "description": "AOT module: a v128 local that is written while its previous value is on the stack"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-held-operands",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: operands that stay on the stack across a block with a branch out of an enclosing block"
                     }
                 }
             ]
