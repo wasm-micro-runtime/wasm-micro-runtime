@@ -1642,6 +1642,8 @@ wasmtime_ssp_path_link(wasm_exec_env_t exec_env, struct fd_table *curfds,
     if (!validate_path(old_pa.path, prestats)
         || !validate_path(new_pa.path, prestats)) {
         rwlock_unlock(&prestats->lock);
+        path_put(&old_pa);
+        path_put(&new_pa);
         return __WASI_EBADF;
     }
     rwlock_unlock(&prestats->lock);
@@ -1663,6 +1665,8 @@ wasmtime_ssp_path_link(wasm_exec_env_t exec_env, struct fd_table *curfds,
             if (!validate_path(target, prestats)) {
                 rwlock_unlock(&prestats->lock);
                 wasm_runtime_free(target);
+                path_put(&old_pa);
+                path_put(&new_pa);
                 return __WASI_EBADF;
             }
             rwlock_unlock(&prestats->lock);
@@ -2055,6 +2059,7 @@ wasmtime_ssp_path_symlink(wasm_exec_env_t exec_env, struct fd_table *curfds,
     rwlock_rdlock(&prestats->lock);
     if (!validate_path(target, prestats)) {
         rwlock_unlock(&prestats->lock);
+        path_put(&pa);
         wasm_runtime_free(target);
         return __WASI_EBADF;
     }
