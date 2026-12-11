@@ -37,9 +37,12 @@ extern "C" {
     do {                                   \
         *(int64 *)(addr) = (int64)(value); \
     } while (0)
-#define PUT_V128_TO_ADDR(addr, value) \
-    do {                              \
-        *(V128 *)(addr) = (value);    \
+/* The value may be read from a slot that overlaps addr: read all of it
+   before writing any of it */
+#define PUT_V128_TO_ADDR(addr, value)   \
+    do {                                \
+        V128 put_v128_val = (value);    \
+        *(V128 *)(addr) = put_v128_val; \
     } while (0)
 #define PUT_F64_TO_ADDR(addr, value)           \
     do {                                       \
@@ -95,13 +98,16 @@ STORE_V128(void *addr, V128 value)
 
 #else /* WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS != 0 */
 
+/* The value may be read from a slot that overlaps addr: read all of it
+   before writing any of it */
 #define PUT_V128_TO_ADDR(addr, value)        \
     do {                                     \
         uint32 *addr_u32 = (uint32 *)(addr); \
-        addr_u32[0] = (value).i32x4[0];      \
-        addr_u32[1] = (value).i32x4[1];      \
-        addr_u32[2] = (value).i32x4[2];      \
-        addr_u32[3] = (value).i32x4[3];      \
+        V128 put_v128_val = (value);         \
+        addr_u32[0] = put_v128_val.i32x4[0]; \
+        addr_u32[1] = put_v128_val.i32x4[1]; \
+        addr_u32[2] = put_v128_val.i32x4[2]; \
+        addr_u32[3] = put_v128_val.i32x4[3]; \
     } while (0)
 
 #define PUT_I64_TO_ADDR(addr, value)         \

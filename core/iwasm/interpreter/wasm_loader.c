@@ -10559,6 +10559,12 @@ reserve_block_ret(WASMLoaderContext *loader_ctx, uint8 opcode,
             if (opcode == WASM_OP_ELSE)
                 emit_label(opcode);
         }
+        else if (opcode != WASM_OP_ELSE) {
+            /* The result is in place. A br in the block left the offset of
+             * the block it branched to, which is not this one's when the
+             * end of this block can still be reached */
+            loader_ctx->dynamic_offset = block->dynamic_offset + cell;
+        }
         return true;
     }
 
@@ -10718,6 +10724,11 @@ reserve_block_ret(WASMLoaderContext *loader_ctx, uint8 opcode,
             emit_label(opcode);
 
         wasm_runtime_free(emit_data);
+    }
+
+    if (opcode != WASM_OP_ELSE) {
+        /* As above: the results, if any, are at the block's return address */
+        loader_ctx->dynamic_offset = dynamic_offset_org;
     }
 
     return true;
@@ -13595,38 +13606,36 @@ re_scan:
                                       "v128 value type requires simd feature");
 #endif
                     }
-                    else {
-                        if (type == VALUE_TYPE_F64 || type == VALUE_TYPE_I64)
-                            opcode_tmp = WASM_OP_SELECT_64;
+                    else if (type == VALUE_TYPE_F64 || type == VALUE_TYPE_I64)
+                        opcode_tmp = WASM_OP_SELECT_64;
 #if WASM_ENABLE_GC != 0
-                        if (wasm_is_type_reftype(type))
-                            opcode_tmp = WASM_OP_SELECT_T;
+                    else if (wasm_is_type_reftype(type))
+                        opcode_tmp = WASM_OP_SELECT_T;
 #endif
+
 #if WASM_ENABLE_LABELS_AS_VALUES != 0
 #if WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS != 0
-                        *(void **)(p_code_compiled_tmp - sizeof(void *)) =
-                            handle_table[opcode_tmp];
+                    *(void **)(p_code_compiled_tmp - sizeof(void *)) =
+                        handle_table[opcode_tmp];
 #else
 #if UINTPTR_MAX == UINT64_MAX
-                        /* emit int32 relative offset in 64-bit target */
-                        int32 offset = (int32)((uint8 *)handle_table[opcode_tmp]
-                                               - (uint8 *)handle_table[0]);
-                        *(int32 *)(p_code_compiled_tmp - sizeof(int32)) =
-                            offset;
+                    /* emit int32 relative offset in 64-bit target */
+                    int32 offset = (int32)((uint8 *)handle_table[opcode_tmp]
+                                           - (uint8 *)handle_table[0]);
+                    *(int32 *)(p_code_compiled_tmp - sizeof(int32)) = offset;
 #else
-                        /* emit uint32 label address in 32-bit target */
-                        *(uint32 *)(p_code_compiled_tmp - sizeof(uint32)) =
-                            (uint32)(uintptr_t)handle_table[opcode_tmp];
+                    /* emit uint32 label address in 32-bit target */
+                    *(uint32 *)(p_code_compiled_tmp - sizeof(uint32)) =
+                        (uint32)(uintptr_t)handle_table[opcode_tmp];
 #endif
 #endif /* end of WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS */
 #else  /* else of WASM_ENABLE_LABELS_AS_VALUES */
 #if WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS != 0
-                        *(p_code_compiled_tmp - 1) = opcode_tmp;
+                    *(p_code_compiled_tmp - 1) = opcode_tmp;
 #else
-                        *(p_code_compiled_tmp - 2) = opcode_tmp;
+                    *(p_code_compiled_tmp - 2) = opcode_tmp;
 #endif /* end of WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS */
 #endif /* end of WASM_ENABLE_LABELS_AS_VALUES */
-                    }
                 }
 #endif /* WASM_ENABLE_FAST_INTERP != 0 */
 
