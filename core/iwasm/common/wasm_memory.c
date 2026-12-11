@@ -9,8 +9,6 @@
 #include "mem_alloc.h"
 #include "wasm_memory.h"
 
-#include <limits.h>
-
 #if WASM_ENABLE_SHARED_MEMORY != 0
 #include "../common/wasm_shared_memory.h"
 #endif
@@ -1592,14 +1590,15 @@ wasm_runtime_set_mem_bound_check_bytes(WASMMemoryInstance *memory,
 }
 
 #if WASM_MEM_ALLOC_WITH_USAGE != 0
-/* The usage allocator callbacks take the size as an unsigned int. */
+/* The usage allocator callbacks take the size as an unsigned int, which is
+   32 bits wide on all supported platforms. */
 static bool
 check_usage_alloc_size(uint64 size)
 {
-    if (size > (uint64)UINT_MAX) {
+    if (size > UINT32_MAX) {
         LOG_WARNING("Linear memory size %" PRIu64
-                    " exceeds allocator limit %u\n",
-                    size, UINT_MAX);
+                    " exceeds allocator limit %" PRIu32 "\n",
+                    size, UINT32_MAX);
         return false;
     }
     return true;
