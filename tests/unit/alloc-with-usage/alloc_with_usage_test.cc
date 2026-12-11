@@ -3,21 +3,40 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  */
 
+#include "test_helper.h"
 #include "gtest/gtest.h"
 #include "wasm_export.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
 #include <string>
 #include <vector>
 
+/* CMakeLists.txt selects ".aot" for the aot mode. */
+#ifndef ALLOC_WITH_USAGE_FIXTURE_EXT
+#define ALLOC_WITH_USAGE_FIXTURE_EXT ".wasm"
+#endif
+
 namespace {
 
+constexpr uint32_t page_size = 64 * 1024;
+/* The largest page-aligned size that the callbacks can receive. */
+constexpr uint32_t below_four_gib_size = 65535u * page_size;
+
+/* The allocator does not back a linear memory above this size: it records the
+   requested size and returns a small block. The cases do not access such a
+   memory beyond its first block. */
+constexpr unsigned int largest_backed_size = 16 * 1024 * 1024;
+constexpr unsigned int placeholder_size = 64;
+
 struct AllocatorState {
-    size_t linear_malloc_calls = 0;
-    size_t linear_realloc_calls = 0;
-    bool linear_zero_size_seen = false;
+    uint32_t linear_malloc_calls = 0;
+    uint32_t linear_realloc_calls = 0;
+    unsigned int linear_size = 0;
 };
 
 AllocatorState g_allocator;
@@ -27,10 +46,11 @@ usage_malloc(mem_alloc_usage_t usage, unsigned int size)
 {
     if (usage == Alloc_For_LinearMemory) {
         g_allocator.linear_malloc_calls++;
-        if (size == 0)
-            g_allocator.linear_zero_size_seen = true;
+        g_allocator.linear_size = size;
+        if (size > largest_backed_size)
+            size = placeholder_size;
     }
-    return calloc(1, size == 0 ? 1u : static_cast<size_t>(size));
+    return calloc(1, size == 0 ? 1 : size);
 }
 
 void *
@@ -40,10 +60,11 @@ usage_realloc(mem_alloc_usage_t usage, bool full_size_mmaped, void *ptr,
     (void)full_size_mmaped;
     if (usage == Alloc_For_LinearMemory) {
         g_allocator.linear_realloc_calls++;
-        if (size == 0)
-            g_allocator.linear_zero_size_seen = true;
+        g_allocator.linear_size = size;
+        if (size > largest_backed_size)
+            return ptr;
     }
-    return realloc(ptr, size == 0 ? 1u : static_cast<size_t>(size));
+    return realloc(ptr, size == 0 ? 1 : size);
 }
 
 void
@@ -53,45 +74,14 @@ usage_free(mem_alloc_usage_t usage, void *ptr)
     free(ptr);
 }
 
-/*
- * (module
- *   (memory (export "memory") 65536 65536)
- *   (func (export "store32") (param i32 i32)
- *     (i32.store (local.get 0) (local.get 1))))
- */
-static const std::vector<uint8_t> four_gib_init_module = {
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
-    0x60, 0x02, 0x7f, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x08,
-    0x01, 0x01, 0x80, 0x80, 0x04, 0x80, 0x80, 0x04, 0x07, 0x14, 0x02,
-    0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x07, 0x73,
-    0x74, 0x6f, 0x72, 0x65, 0x33, 0x32, 0x00, 0x00, 0x0a, 0x0b, 0x01,
-    0x09, 0x00, 0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00, 0x0b
-};
-
-/*
- * (module
- *   (memory (export "memory") 1 65536)
- *   (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
- *   (func (export "load32") (param i32) (result i32) (i32.load (local.get 0)))
- *   (func (export "store32") (param i32 i32)
- *     (i32.store (local.get 0) (local.get 1))))
- */
-static const std::vector<uint8_t> grow_to_four_gib_module = {
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
-    0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x03, 0x04, 0x03,
-    0x00, 0x00, 0x01, 0x05, 0x06, 0x01, 0x01, 0x01, 0x80, 0x80, 0x04, 0x07,
-    0x24, 0x04, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x04,
-    0x67, 0x72, 0x6f, 0x77, 0x00, 0x00, 0x06, 0x6c, 0x6f, 0x61, 0x64, 0x33,
-    0x32, 0x00, 0x01, 0x07, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x33, 0x32, 0x00,
-    0x02, 0x0a, 0x1a, 0x03, 0x06, 0x00, 0x20, 0x00, 0x40, 0x00, 0x0b, 0x07,
-    0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x0b, 0x09, 0x00, 0x20, 0x00, 0x20,
-    0x01, 0x36, 0x02, 0x00, 0x0b
-};
-
 struct Guest {
-    explicit Guest(const std::vector<uint8_t> &bytes)
-      : binary(bytes)
+    explicit Guest(const std::string &name)
     {
+        std::ifstream file(get_test_binary_dir() + "/" + name
+                               + ALLOC_WITH_USAGE_FIXTURE_EXT,
+                           std::ios::binary);
+        binary.assign(std::istreambuf_iterator<char>(file),
+                      std::istreambuf_iterator<char>());
         module = wasm_runtime_load(binary.data(),
                                    static_cast<uint32_t>(binary.size()), error,
                                    sizeof(error));
@@ -165,20 +155,63 @@ class AllocWithUsageSizeTest : public testing::Test
     void TearDown() override { wasm_runtime_destroy(); }
 };
 
+TEST_F(AllocWithUsageSizeTest, instantiates_and_grows_a_small_memory)
+{
+    Guest guest("grow");
+    ASSERT_TRUE(guest.instantiate()) << guest.error;
+    EXPECT_EQ(g_allocator.linear_malloc_calls, 1u);
+    EXPECT_EQ(g_allocator.linear_size, page_size);
+
+    ASSERT_TRUE(guest.call("store32", { 0, 0x12345678u }));
+
+    uint32_t result = 0;
+    ASSERT_TRUE(guest.call("grow", { 1 }, &result));
+    EXPECT_EQ(result, 1u);
+    EXPECT_EQ(g_allocator.linear_realloc_calls, 1u);
+    EXPECT_EQ(g_allocator.linear_size, 2 * page_size);
+
+    ASSERT_TRUE(guest.call("store32", { page_size, 0x9abcdef0u }));
+    ASSERT_TRUE(guest.call("load32", { page_size }, &result));
+    EXPECT_EQ(result, 0x9abcdef0u);
+    ASSERT_TRUE(guest.call("load32", { 0 }, &result));
+    EXPECT_EQ(result, 0x12345678u);
+}
+
+TEST_F(AllocWithUsageSizeTest, accepts_initial_size_below_four_gib)
+{
+    Guest guest("initial_below_four_gib");
+    ASSERT_TRUE(guest.instantiate()) << guest.error;
+    EXPECT_EQ(g_allocator.linear_malloc_calls, 1u);
+    EXPECT_EQ(g_allocator.linear_size, below_four_gib_size);
+}
+
+TEST_F(AllocWithUsageSizeTest, accepts_growth_to_below_four_gib)
+{
+    Guest guest("grow");
+    ASSERT_TRUE(guest.instantiate()) << guest.error;
+
+    uint32_t result = 0;
+    ASSERT_TRUE(guest.call("grow", { 65534 }, &result));
+    EXPECT_EQ(result, 1u);
+    EXPECT_EQ(g_allocator.linear_realloc_calls, 1u);
+    EXPECT_EQ(g_allocator.linear_size, below_four_gib_size);
+}
+
 TEST_F(AllocWithUsageSizeTest, rejects_initial_four_gib_without_allocating)
 {
-    Guest guest(four_gib_init_module);
+    Guest guest("initial_four_gib");
     ASSERT_NE(guest.module, nullptr) << guest.error;
     EXPECT_FALSE(guest.instantiate());
+    EXPECT_NE(std::string(guest.error).find("allocate linear memory failed"),
+              std::string::npos)
+        << guest.error;
     EXPECT_EQ(g_allocator.linear_malloc_calls, 0u);
-    EXPECT_FALSE(g_allocator.linear_zero_size_seen);
 }
 
 TEST_F(AllocWithUsageSizeTest, rejects_growth_to_four_gib_without_reallocating)
 {
-    Guest guest(grow_to_four_gib_module);
+    Guest guest("grow");
     ASSERT_TRUE(guest.instantiate()) << guest.error;
-    EXPECT_EQ(g_allocator.linear_malloc_calls, 1u);
 
     ASSERT_TRUE(guest.call("store32", { 0, 0x12345678u }));
 
@@ -186,7 +219,6 @@ TEST_F(AllocWithUsageSizeTest, rejects_growth_to_four_gib_without_reallocating)
     ASSERT_TRUE(guest.call("grow", { 65535 }, &result));
     EXPECT_EQ(result, UINT32_MAX);
     EXPECT_EQ(g_allocator.linear_realloc_calls, 0u);
-    EXPECT_FALSE(g_allocator.linear_zero_size_seen);
 
     ASSERT_TRUE(guest.call("load32", { 0 }, &result));
     EXPECT_EQ(result, 0x12345678u);
