@@ -93,16 +93,15 @@ typedef union WASMValue {
     double f64;
     V128 v128;
     wasm_obj_t gc_obj;
-    uint32_t type_index;
     struct {
         uint32_t type_index;
         uint32_t length;
-    } array_new_default;
-    /* pointer to a memory space holding more data, current usage:
-     *  struct.new init value: WASMStructNewInitValues *
-     *  array.new init value: WASMArrayNewInitValues *
-     */
-    void *data;
+        /* pointer to a memory space holding more data, current usage:
+         *  struct.new init value: WASMStructNewInitValues *
+         *  array.new init value: WASMArrayNewInitValues *
+         */
+        void *data;
+    } gc_init;
 } WASMValue;
 #endif /* end of WASM_VALUE_DEFINED */
 
