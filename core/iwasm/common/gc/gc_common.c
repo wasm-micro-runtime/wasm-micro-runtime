@@ -11,6 +11,9 @@
 #if WASM_ENABLE_AOT != 0
 #include "../aot/aot_runtime.h"
 #endif
+#if WASM_ENABLE_THREAD_MGR != 0
+#include "../../libraries/thread-mgr/thread_manager.h"
+#endif
 
 static bool
 wasm_ref_type_normalize(wasm_ref_type_t *ref_type)
@@ -933,6 +936,7 @@ wasm_runtime_get_wasm_object_ref_list(WASMObjectRef obj,
                                     p_ref_list, p_ref_start_offset);
 }
 
+#if WASM_ENABLE_THREAD_MGR == 0
 bool
 wasm_runtime_traverse_gc_rootset(WASMExecEnv *exec_env, void *heap)
 {
@@ -948,6 +952,40 @@ wasm_runtime_traverse_gc_rootset(WASMExecEnv *exec_env, void *heap)
 #endif
     return false;
 }
+#else
+/* With the thread manager the GC heap belongs to a cluster, not to a single
+   exec env, so walk every exec env of the cluster and let each one enumerate
+   the roots it owns */
+bool
+wasm_runtime_traverse_gc_rootset(WASMCluster *cluster, void *heap)
+{
+    WASMExecEnv *exec_env;
+    bool ret = true;
+
+    os_mutex_lock(&cluster->lock);
+    exec_env = (WASMExecEnv *)bh_list_first_elem(&cluster->exec_env_list);
+    while (exec_env) {
+        if (exec_env->module_inst) {
+#if WASM_ENABLE_INTERP != 0
+            if (exec_env->module_inst->module_type == Wasm_Module_Bytecode
+                && !wasm_traverse_gc_rootset(exec_env, heap)) {
+                ret = false;
+            }
+#endif
+#if WASM_ENABLE_AOT != 0
+            if (exec_env->module_inst->module_type == Wasm_Module_AoT
+                && !aot_traverse_gc_rootset(exec_env, heap)) {
+                ret = false;
+            }
+#endif
+        }
+        exec_env = (WASMExecEnv *)bh_list_elem_next(exec_env);
+    }
+    os_mutex_unlock(&cluster->lock);
+
+    return ret;
+}
+#endif
 
 void
 wasm_runtime_set_gc_heap_handle(WASMModuleInstanceCommon *module_inst,
