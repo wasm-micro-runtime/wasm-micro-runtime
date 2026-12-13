@@ -985,7 +985,11 @@ function build_iwasm_with_cfg()
         && cd build/${mode} \
         && cmake $* ../.. \
         && cmake --build . -j 4 --config RelWithDebInfo --target iwasm \
-        && { ln -sfn ${mode}/iwasm ../iwasm || cp -f iwasm ../iwasm; }
+        && if [[ ${PLATFORM} == "windows" && -f RelWithDebInfo/iwasm.exe ]]; then
+            mkdir -p ../RelWithDebInfo && cp RelWithDebInfo/iwasm.exe ../RelWithDebInfo/
+        else
+            ln -sfn "${mode}/iwasm" ../iwasm || cp -f iwasm ../iwasm
+        fi
     fi
 
     if [ "$?" != 0 ];then
