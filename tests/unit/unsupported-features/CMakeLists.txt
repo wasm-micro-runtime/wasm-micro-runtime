@@ -78,6 +78,9 @@ set(UNSUPPORTED_FEATURE_TESTS
   "multi_memory_llvm_jit|Unsupported build configuration: MULTI_MEMORY \\+ AOT|-DWAMR_BUILD_MULTI_MEMORY=1 -DWAMR_BUILD_JIT=1"
   "multi_module_fast_jit|Unsupported build configuration: MULTI_MODULE \\+ FAST_JIT|-DWAMR_BUILD_MULTI_MODULE=1 -DWAMR_BUILD_FAST_JIT=1"
   "multi_module_llvm_jit|Unsupported build configuration: MULTI_MODULE \\+ JIT|-DWAMR_BUILD_MULTI_MODULE=1 -DWAMR_BUILD_JIT=1"
+  "relaxed_simd_aot|Unsupported build configuration: RELAXED_SIMD \\+ AOT|-DWAMR_BUILD_SIMD=1 -DWAMR_BUILD_RELAXED_SIMD=1 -DWAMR_BUILD_AOT=1"
+  "relaxed_simd_llvm_jit|Unsupported build configuration: RELAXED_SIMD \\+ AOT|-DWAMR_BUILD_SIMD=1 -DWAMR_BUILD_RELAXED_SIMD=1 -DWAMR_BUILD_JIT=1"
+  "relaxed_simd_without_simd|WAMR_BUILD_RELAXED_SIMD=1 requires WAMR_BUILD_SIMD=1|-DWAMR_BUILD_SIMD=0 -DWAMR_BUILD_RELAXED_SIMD=1 -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1"
   "simd_classic_interp|Unsupported build configuration: SIMD \\+ CLASSIC_INTERP|-DWAMR_BUILD_SIMD=1 -DWAMR_BUILD_INTERP=1"
   "spec2_classic_interp|Unsupported build configuration: SIMD \\+ CLASSIC_INTERP|-DWAMR_BUILD_WASM_SPEC2=1 -DWAMR_BUILD_INTERP=1"
   # The GC/stringref chain: a later link cannot be asked for without its predecessor.
