@@ -279,6 +279,25 @@ ZTEST(thread_pool_contract, test_kernel_contract)
     zassert_equal(create_result, BHT_ERROR,
                   "worker creation succeeded without preparation");
 
+    /* Before binding, replacement rejection cannot hide a broken descriptor
+     * check. The normal capacity test below proves the pool is still usable. */
+    wamr_zephyr_thread_pool_t malformed = contract_threads;
+    malformed.threads = NULL;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
+                  BHT_ERROR, "null thread storage accepted");
+    malformed = contract_threads;
+    malformed.stacks = NULL;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
+                  BHT_ERROR, "null stack storage accepted");
+    malformed = contract_threads;
+    malformed.thread_count = BH_ZEPHYR_THREAD_POOL_MAX_THREADS + 1U;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
+                  BHT_ERROR, "oversized pool accepted");
+    malformed = contract_threads;
+    malformed.stack_stride = malformed.stack_size - 1U;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
+                  BHT_ERROR, "short stack stride accepted");
+
     zassert_equal(
         wamr_zephyr_thread_pool_prepare(&contract_threads, k_current_get()),
         BHT_OK, "kernel pool preparation failed");
@@ -356,6 +375,7 @@ struct user_report {
     bool user;
     bool no_pool_runtime;
     bool no_pool_identity;
+    int user_prepare;
     int no_pool_create;
     bool capacity;
     bool recovery;
@@ -395,6 +415,8 @@ user_pool_contract(void *arg1, void *arg2, void *arg3)
             os_self_thread() == (korp_tid)k_current_get();
         report->no_pool_runtime =
             wamr_test_runtime_call_add(&runtime, &result) && result == 42U;
+        report->user_prepare =
+            wamr_zephyr_thread_pool_prepare(&contract_threads, k_current_get());
         run_workers(1U, CONTRACT_STACK_SIZE, false);
         report->no_pool_create = batch.create[0];
         wamr_test_runtime_stop(&runtime);
@@ -599,6 +621,8 @@ ZTEST(thread_pool_contract, test_user_contract)
     join_user_root(tid);
     zassert_true(user_results.no_pool_runtime && user_results.no_pool_identity,
                  "user runtime incorrectly required worker resources");
+    zassert_equal(user_results.user_prepare, BHT_ERROR,
+                  "user thread provisioned its own worker pool");
     zassert_equal(user_results.no_pool_create, BHT_ERROR,
                   "unprepared user worker was created");
     zassert_true(user_results.capacity, "user native storage/capacity failed");

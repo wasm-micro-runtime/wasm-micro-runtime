@@ -32,10 +32,16 @@ enum {
 
 enum {
     WAMR_DETACH_TEST_EXITED_CLAIMED,
+    WAMR_DETACH_TEST_COMPLETION_ENQUEUED,
 };
 
 int
 wamr_zephyr_thread_test_wait(korp_tid handle, k_timeout_t timeout);
+bool
+wamr_zephyr_thread_test_sys_inited(void);
+void
+os_thread_sys_destroy(void);
+
 struct thread_result {
     int input;
     int output;
@@ -151,6 +157,7 @@ struct platform_thread_fixture {
     struct detached_reuse_race_state detached_reuse_race;
     struct explicit_exit_state explicit_exit;
     struct joined_reuse_state joined_reuse[WAMR_TEST_THREAD_COUNT + 1U];
+    atomic_t pause_reaper, reaper_enqueued;
     atomic_t child_exited;
 };
 
@@ -325,6 +332,17 @@ wamr_zephyr_thread_detach_test_hook(int phase)
     struct detach_after_exit_race_state *state =
         &thread_fixture.detach_after_exit_race;
 
+    if (atomic_get(&thread_fixture.pause_reaper)
+        && phase == WAMR_DETACH_TEST_COMPLETION_ENQUEUED) {
+        int64_t deadline = k_uptime_get() + 2 * THREAD_READY_TIMEOUT_MS;
+        atomic_set(&thread_fixture.reaper_enqueued, 1);
+        while (atomic_get(&thread_fixture.pause_reaper)
+               && k_uptime_get() < deadline) {
+            k_sleep(K_MSEC(1));
+        }
+        return;
+    }
+
     if (!atomic_get(&state->hook_active)
         || phase != WAMR_DETACH_TEST_EXITED_CLAIMED) {
         return;
@@ -461,6 +479,69 @@ ZTEST(platform_thread, test_stack_boundary_matches_configuration)
     zassert_is_null(os_thread_get_stack_boundary(),
                     "stack boundary exists without stack metadata");
 #endif
+}
+
+WAMR_CONTEXT_TEST(platform_thread,
+                  test_active_worker_defers_thread_system_teardown)
+{
+    struct joined_reuse_state *state = &thread_fixture.joined_reuse[0];
+    korp_tid thread;
+    memset(state, 0, sizeof(*state));
+    zassert_equal(os_thread_create(&thread, hold_replacement_generation, state,
+                                   WAMR_TEST_THREAD_STACK_SIZE),
+                  BHT_OK);
+    bool ready = wait_for_atomic_count(&state->ready, 1);
+    os_thread_sys_destroy();
+    bool live = wamr_zephyr_thread_test_sys_inited();
+    atomic_set(&state->release, 1);
+    zassert_equal(os_thread_join(thread, NULL), BHT_OK);
+    zassert_true(ready && live, "active worker did not survive shutdown");
+}
+
+/* A dead detached worker sits behind a native thread still completing its
+ * exit. With the other slots occupied, creation must reap past that head. */
+WAMR_CONTEXT_TEST(platform_thread,
+                  test_reaper_skips_running_head_and_reclaims_later_exit)
+{
+    struct joined_reuse_state *workers = thread_fixture.joined_reuse;
+    korp_tid threads[WAMR_TEST_THREAD_COUNT], replacement;
+    const size_t last = ARRAY_SIZE(threads) - 1;
+    int create_result;
+
+    memset(workers, 0, sizeof(thread_fixture.joined_reuse));
+    atomic_clear(&thread_fixture.reaper_enqueued);
+    for (size_t i = 0; i <= last; i++) {
+        zassert_equal(os_thread_create(&threads[i], hold_replacement_generation,
+                                       &workers[i],
+                                       WAMR_TEST_THREAD_STACK_SIZE),
+                      BHT_OK);
+        zassert_true(wait_for_atomic_count(&workers[i].ready, 1));
+    }
+    zassert_equal(os_thread_detach(threads[0]), BHT_OK);
+    atomic_set(&workers[0].release, 1);
+    zassert_equal(
+        k_thread_join(workers[0].native, K_MSEC(THREAD_READY_TIMEOUT_MS)), 0);
+    zassert_equal(os_thread_detach(threads[last]), BHT_OK);
+    atomic_set(&thread_fixture.pause_reaper, 1);
+    atomic_set(&workers[last].release, 1);
+    bool paused = wait_for_atomic_count(&thread_fixture.reaper_enqueued, 1);
+    create_result = os_thread_create(&replacement, return_argument, NULL,
+                                     WAMR_TEST_THREAD_STACK_SIZE);
+    bool held = k_thread_join(workers[last].native, K_NO_WAIT) != 0;
+    atomic_clear(&thread_fixture.pause_reaper);
+    zassert_equal(
+        k_thread_join(workers[last].native, K_MSEC(THREAD_READY_TIMEOUT_MS)),
+        0);
+    for (size_t i = 1; i < last; i++) {
+        atomic_set(&workers[i].release, 1);
+        zassert_equal(os_thread_join(threads[i], NULL), BHT_OK);
+    }
+    if (create_result == BHT_OK) {
+        zassert_equal(os_thread_join(replacement, NULL), BHT_OK);
+    }
+    zassert_true(paused && held);
+    zassert_equal(create_result, BHT_OK,
+                  "dead worker behind live head was not reclaimed");
 }
 
 WAMR_CONTEXT_TEST(platform_thread,
