@@ -60,7 +60,7 @@ jobs:
             cmake_flags: "-DWAMR_BUILD_FAST_INTERP=0 -DWAMR_BUILD_SIMD=0"
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -116,7 +116,7 @@ jobs:
           read -ra EXTRA_FLAGS <<< "${{ matrix.cmake_flags }}"
           cmake -S . -B "${{ matrix.build_dir }}" \
             -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=./clang_toolchain.cmake \
+            -DCMAKE_TOOLCHAIN_FILE=../../../build-scripts/clang_toolchain.cmake \
             -DLLVM_DIR="/opt/llvm-${LLVM_VER}/lib/cmake/llvm" \
             "${EXTRA_FLAGS[@]}"
           cmake --build "${{ matrix.build_dir }}" --target wasm_mutator_fuzz
