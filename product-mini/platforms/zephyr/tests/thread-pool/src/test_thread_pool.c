@@ -577,6 +577,14 @@ ZTEST(thread_pool_contract, test_supervisor_initialization_then_user_workers)
 #else
 ZTEST(thread_pool_contract, test_user_contract)
 {
+    /* Before the first binding, a descriptor mismatch cannot mask an invalid
+     * owner. A reserved thread object is not a live provisioning target. */
+    zassert_equal(
+        wamr_zephyr_thread_pool_prepare(&contract_threads, &user_root),
+        BHT_ERROR, "uninitialized thread accepted as pool owner");
+    zassert_equal(wamr_zephyr_sync_pool_prepare(&contract_sync, &user_root),
+                  BHT_ERROR, "uninitialized thread accepted as sync owner");
+
     k_tid_t tid = prepare_user_root(false);
 
     k_thread_start(tid);

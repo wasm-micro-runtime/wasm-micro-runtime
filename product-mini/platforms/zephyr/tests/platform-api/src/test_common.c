@@ -188,6 +188,66 @@ pool_after(void *fixture)
 ZTEST_SUITE(platform_thread_pool, NULL, wamr_test_thread_pool_setup, NULL, NULL,
             NULL);
 
+#if defined(CONFIG_WAMR_TEST_USER_MODE)
+struct owner_probe {
+    bool sync;
+    bool initially_allowed;
+    int rejected;
+    bool allowed_after_rejection;
+    int accepted;
+    bool allowed_after_success;
+};
+
+static void
+probe_owner_grants(void *arg, void *unused1, void *unused2)
+{
+    struct owner_probe *probe = arg;
+    k_tid_t owner = thread_pool_test_owner;
+
+    ARG_UNUSED(unused1);
+    ARG_UNUSED(unused2);
+    /* The owner is a known live thread. Query access from a provisioner
+     * created without K_INHERIT_PERMS, not from the privileged test runner. */
+    probe->initially_allowed = k_object_is_valid(owner, K_OBJ_THREAD);
+    probe->rejected =
+        probe->sync
+            ? wamr_zephyr_sync_pool_prepare(&wamr_replacement_sync, owner)
+            : wamr_zephyr_thread_pool_prepare(&wamr_replacement_threads, owner);
+    probe->allowed_after_rejection = k_object_is_valid(owner, K_OBJ_THREAD);
+    probe->accepted =
+        probe->sync ? wamr_zephyr_sync_pool_prepare(&wamr_test_sync, owner)
+                    : wamr_test_thread_pool_prepare();
+    probe->allowed_after_success = k_object_is_valid(owner, K_OBJ_THREAD);
+}
+#endif
+
+ZTEST(platform_thread_pool, test_only_successful_prepare_grants_owner_access)
+{
+#if defined(CONFIG_WAMR_TEST_USER_MODE)
+    for (int sync = 0; sync <= 1; ++sync) {
+        struct owner_probe probe = { .sync = sync };
+        k_tid_t tid = k_thread_create(
+            &native_self_thread, native_self_thread_stack,
+            K_THREAD_STACK_SIZEOF(native_self_thread_stack), probe_owner_grants,
+            &probe, NULL, NULL, 5, 0, K_NO_WAIT);
+        int joined = k_thread_join(tid, K_SECONDS(1));
+        if (joined != 0) {
+            k_thread_abort(tid);
+        }
+        zassert_equal(joined, 0);
+        zassert_false(probe.initially_allowed);
+        zassert_equal(probe.rejected, BHT_ERROR);
+        zassert_false(probe.allowed_after_rejection,
+                      "%s replacement granted owner access",
+                      sync ? "sync" : "thread");
+        zassert_equal(probe.accepted, BHT_OK);
+        zassert_true(probe.allowed_after_success);
+    }
+#else
+    ztest_test_skip();
+#endif
+}
+
 ZTEST(platform_thread_pool, test_prepare_validates_and_preserves_pool)
 {
     wamr_zephyr_thread_pool_t malformed = wamr_test_threads;
