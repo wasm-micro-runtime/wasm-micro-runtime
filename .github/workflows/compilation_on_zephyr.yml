@@ -192,21 +192,25 @@ jobs:
           coverage_path = (
               "product-mini/platforms/zephyr/build/"
               "twister-all-native_sim-coverage/coverage.json")
-          print("\n### Native simulator coverage\n")
+          core_files = ("zephyr_platform.c", "zephyr_thread.c", "zephyr_time.c", "zephyr_clock.c")
+          print("\n### Core Zephyr platform API coverage\n")
+          print("Hits can come from any native smoke test or sample. Only " +
+                ", ".join(f"`{name}`" for name in core_files) +
+                " under `core/shared/platform/zephyr/` count toward these totals.\n")
           print("| Scope | Lines | Branches |")
           print("| --- | ---: | ---: |")
           try:
               with open(coverage_path) as f:
                   coverage = json.load(f)
           except (OSError, ValueError):
-              print("| `core/shared/platform/zephyr` | unavailable | unavailable |")
+              coverage = {}
+          # gcovr paths are relative to --coverage-basedir (the WAMR checkout).
+          paths = {"core/shared/platform/zephyr/" + name for name in core_files}
+          by_path = {item["file"].replace("\\", "/"): item for item in coverage.get("files", [])}
+          if not paths.issubset(by_path):
+              print("| Native simulator | unavailable | unavailable |")
           else:
-              prefix = "core/shared/platform/zephyr/"
-              files = [
-                  item for item in coverage.get("files", [])
-                  if prefix in item.get("file", "").replace("\\", "/")
-              ]
-              lines = [line for item in files for line in item.get("lines", [])]
+              lines = [line for path in paths for line in by_path[path].get("lines", [])]
               branches = [
                   branch for line in lines
                   for branch in line.get("branches", [])
@@ -218,7 +222,7 @@ jobs:
                   percent = 100.0 * covered / total if total else 0.0
                   return f"{covered}/{total} ({percent:.1f}%)"
 
-              print("| `core/shared/platform/zephyr` | {} | {} |".format(
+              print("| Native simulator | {} | {} |".format(
                   metric(lines), metric(branches)))
           EOF
         working-directory: modules/wasm-micro-runtime

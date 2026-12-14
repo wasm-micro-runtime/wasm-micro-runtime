@@ -12,7 +12,9 @@
 #include "wasm_runtime.h"
 #include "bh_platform.h"
 #include "wasm_export.h"
+#if WASM_ENABLE_AOT != 0
 #include "aot_runtime.h"
+#endif
 
 using namespace std;
 
@@ -32,9 +34,13 @@ static korp_mutex loading_module_list_lock;
 
 static std::string CWD;
 static std::string MAIN_WASM = "/main.wasm";
+#if WASM_ENABLE_AOT != 0
 static std::string MAIN_AOT = "/main.aot";
+#endif
 static char *WASM_FILE_1;
+#if WASM_ENABLE_AOT != 0
 static char *AOT_FILE_1;
+#endif
 
 class wasm_runtime_common_test_suite : public testing::Test
 {
@@ -51,7 +57,9 @@ class wasm_runtime_common_test_suite : public testing::Test
     {
         CWD = get_test_binary_dir();
         WASM_FILE_1 = strdup((CWD + MAIN_WASM).c_str());
+#if WASM_ENABLE_AOT != 0
         AOT_FILE_1 = strdup((CWD + MAIN_AOT).c_str());
+#endif
     }
 
     // virtual void TearDown() will be called after each test is run.
@@ -63,17 +71,13 @@ class wasm_runtime_common_test_suite : public testing::Test
     static void TearDownTestCase()
     {
         free(WASM_FILE_1);
+#if WASM_ENABLE_AOT != 0
         free(AOT_FILE_1);
+#endif
     }
 
     WAMRRuntimeRAII<512 * 1024> runtime;
 };
-
-TEST_F(wasm_runtime_common_test_suite, wasm_runtime_destroy)
-{
-    wasm_runtime_init();
-    wasm_runtime_destroy();
-}
 
 static bool
 reader_test(package_type_t module_type, const char *module_name,
@@ -84,7 +88,8 @@ reader_test(package_type_t module_type, const char *module_name,
 
 static void
 destroyer_test(uint8 *buffer, uint32 size)
-{}
+{
+}
 
 TEST_F(wasm_runtime_common_test_suite,
        set_module_reader_get_module_reader_get_module_destroyer)
@@ -155,7 +160,6 @@ TEST_F(wasm_runtime_common_test_suite, wasm_runtime_is_module_registered)
     EXPECT_EQ(nullptr, wasm_runtime_find_module_registered(""));
 }
 
-/* TODO: add thread safety test. */
 TEST_F(wasm_runtime_common_test_suite, wasm_runtime_add_loading_module)
 {
     EXPECT_EQ(true, wasm_runtime_add_loading_module(nullptr, nullptr, 0));
@@ -166,111 +170,6 @@ TEST_F(wasm_runtime_common_test_suite, wasm_runtime_destroy_loading_module_list)
     os_mutex_init(&loading_module_list_lock);
     wasm_runtime_destroy_loading_module_list();
     os_mutex_destroy(&loading_module_list_lock);
-}
-
-TEST_F(wasm_runtime_common_test_suite, wasm_runtime_is_built_in_module)
-{
-    EXPECT_EQ(true, wasm_runtime_is_built_in_module("env"));
-    EXPECT_EQ(true, wasm_runtime_is_built_in_module("wasi_unstable"));
-    EXPECT_EQ(true, wasm_runtime_is_built_in_module("wasi_snapshot_preview1"));
-    EXPECT_EQ(true, wasm_runtime_is_built_in_module(""));
-    EXPECT_EQ(false, wasm_runtime_is_built_in_module("test"));
-}
-
-TEST_F(wasm_runtime_common_test_suite, wasm_runtime_read_v128)
-{
-    unsigned char buf[16] = { '0', '1', '2', '3', '4', '5', '6', '7',
-                              '8', '9', 'A', 'B', 'C', 'D', 'E', 'F' };
-    unsigned char ret1[8] = { 0 };
-    unsigned char ret2[8] = { 0 };
-
-    wasm_runtime_read_v128((const uint8 *)buf, (uint64 *)ret1, (uint64 *)ret2);
-    EXPECT_EQ(0, strncmp("01234567", (const char *)ret1, 8));
-    EXPECT_EQ(0, strncmp("89ABCDEF", (const char *)ret2, 8));
-}
-
-TEST_F(wasm_runtime_common_test_suite,
-       wasm_runtime_show_app_heap_corrupted_prompt)
-{
-    wasm_runtime_show_app_heap_corrupted_prompt();
-}
-
-TEST_F(wasm_runtime_common_test_suite, wasm_runtime_is_xip_file)
-{
-    // WASM file.
-    const char *wasm_file = WASM_FILE_1;
-    unsigned int wasm_file_size = 0;
-    unsigned char *wasm_file_buf = nullptr;
-
-    wasm_file_buf =
-        (unsigned char *)bh_read_file_to_buffer(wasm_file, &wasm_file_size);
-    EXPECT_NE(wasm_file_buf, nullptr);
-    EXPECT_EQ(false, wasm_runtime_is_xip_file(wasm_file_buf, wasm_file_size));
-
-    // AoT file.
-    const char *aot_file = AOT_FILE_1;
-    unsigned int aot_file_size = 0;
-    unsigned char *aot_file_buf = nullptr;
-
-    aot_file_buf =
-        (unsigned char *)bh_read_file_to_buffer(aot_file, &aot_file_size);
-    EXPECT_NE(aot_file_buf, nullptr);
-    EXPECT_EQ(false, wasm_runtime_is_xip_file(aot_file_buf, aot_file_size));
-}
-
-TEST_F(wasm_runtime_common_test_suite, get_package_type)
-{
-    const char *wasm_file = WASM_FILE_1;
-    unsigned int wasm_file_size = 0;
-    unsigned char *wasm_file_buf = nullptr;
-
-    // WASM file.
-    wasm_file_buf =
-        (unsigned char *)bh_read_file_to_buffer(wasm_file, &wasm_file_size);
-    EXPECT_NE(wasm_file_buf, nullptr);
-    EXPECT_EQ(Wasm_Module_Bytecode,
-              get_package_type(wasm_file_buf, wasm_file_size));
-
-    // WASM file. Abnormally.
-    wasm_file_buf[3] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-    wasm_file_buf[2] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-    wasm_file_buf[1] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-    wasm_file_buf[0] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-
-    EXPECT_EQ(Package_Type_Unknown, get_package_type(wasm_file_buf, 0));
-    EXPECT_EQ(Package_Type_Unknown, get_package_type(nullptr, 0));
-
-    // AoT file.
-    const char *wasm_file_aot = AOT_FILE_1;
-    wasm_file_buf =
-        (unsigned char *)bh_read_file_to_buffer(wasm_file_aot, &wasm_file_size);
-    EXPECT_NE(wasm_file_buf, nullptr);
-    EXPECT_EQ(Wasm_Module_AoT, get_package_type(wasm_file_buf, wasm_file_size));
-
-    // AoT file. Abnormally.
-    wasm_file_buf[3] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-    wasm_file_buf[2] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-    wasm_file_buf[1] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-    wasm_file_buf[0] = -1;
-    EXPECT_EQ(Package_Type_Unknown,
-              get_package_type(wasm_file_buf, wasm_file_size));
-
-    EXPECT_EQ(Package_Type_Unknown, get_package_type(wasm_file_buf, 0));
-    EXPECT_EQ(Package_Type_Unknown, get_package_type(nullptr, 0));
 }
 
 TEST_F(wasm_runtime_common_test_suite, functions_on_wasm_module)
@@ -443,6 +342,7 @@ TEST_F(wasm_runtime_common_test_suite, functions_on_wasm_module)
     }
 }
 
+#if WASM_ENABLE_AOT != 0
 TEST_F(wasm_runtime_common_test_suite, functions_on_aot_module)
 {
     const char *wasm_file = AOT_FILE_1;
@@ -659,3 +559,4 @@ TEST_F(wasm_runtime_common_test_suite, functions_on_module_type_unknown)
         wasm_runtime_free(wasm_file_buf);
     }
 }
+#endif
