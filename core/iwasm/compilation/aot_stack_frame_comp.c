@@ -46,6 +46,9 @@ aot_alloc_tiny_frame_for_aot_func(AOTCompContext *comp_ctx,
     ADD_LOAD(wasm_stack_top, INT8_PTR_TYPE, wasm_stack_top_ptr);
 
     if (comp_ctx->call_stack_features.bounds_checks) {
+        LLVMValueRef wasm_stack_top_int, wasm_stack_top_bound_int;
+        LLVMValueRef frame_size, remaining, cmp_oob, cmp_rem;
+
         if (!(check_wasm_stack_succ = LLVMAppendBasicBlockInContext(
                   comp_ctx->context, func_ctx->func,
                   "check_wasm_stack_succ"))) {
@@ -56,8 +59,27 @@ aot_alloc_tiny_frame_for_aot_func(AOTCompContext *comp_ctx,
         LLVMMoveBasicBlockAfter(check_wasm_stack_succ,
                                 LLVMGetInsertBlock(comp_ctx->builder));
 
-        if (!(cmp = LLVMBuildICmp(comp_ctx->builder, LLVMIntUGE, wasm_stack_top,
-                                  wasm_stack_top_bound, "cmp"))) {
+        if (!(wasm_stack_top_int =
+                  LLVMBuildPtrToInt(comp_ctx->builder, wasm_stack_top,
+                                    INTPTR_T_TYPE, "wasm_stack_top_int"))
+            || !(wasm_stack_top_bound_int = LLVMBuildPtrToInt(
+                     comp_ctx->builder, wasm_stack_top_bound, INTPTR_T_TYPE,
+                     "wasm_stack_top_bound_int"))
+            || !(remaining =
+                     LLVMBuildSub(comp_ctx->builder, wasm_stack_top_bound_int,
+                                  wasm_stack_top_int, "remaining"))) {
+            aot_set_last_error("llvm build stack bound check failed");
+            return false;
+        }
+
+        INT_CONST(frame_size, sizeof(AOTTinyFrame), INTPTR_T_TYPE, false);
+        if (!(cmp_oob = LLVMBuildICmp(comp_ctx->builder, LLVMIntUGT,
+                                      wasm_stack_top_int,
+                                      wasm_stack_top_bound_int, "cmp_oob"))
+            || !(cmp_rem = LLVMBuildICmp(comp_ctx->builder, LLVMIntULT,
+                                         remaining, frame_size, "cmp_rem"))
+            || !(cmp =
+                     LLVMBuildOr(comp_ctx->builder, cmp_oob, cmp_rem, "cmp"))) {
             aot_set_last_error("llvm build icmp failed");
             return false;
         }
@@ -106,7 +128,7 @@ aot_tiny_frame_gen_commit_ip(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
 {
     LLVMValueRef wasm_stack_top_ptr = func_ctx->wasm_stack_top_ptr,
                  wasm_stack_top;
-    LLVMValueRef offset, ip_addr;
+    LLVMValueRef offset, ip_addr, ip_val_i32;
 
     bh_assert(ip_value);
 
@@ -116,7 +138,20 @@ aot_tiny_frame_gen_commit_ip(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
               true);
     ADD_IN_BOUNDS_GEP(ip_addr, INT8_TYPE, wasm_stack_top, &offset, 1);
 
-    ADD_STORE(ip_value, ip_addr);
+    /* AOTTinyFrame::ip_offset is uint32; truncate 64-bit IP offsets so we do
+       not write 4 bytes past wasm_stack_top. */
+    if (LLVMTypeOf(ip_value) != I32_TYPE) {
+        if (!(ip_val_i32 = LLVMBuildTrunc(comp_ctx->builder, ip_value, I32_TYPE,
+                                          "ip_val_i32"))) {
+            aot_set_last_error("llvm build trunc failed");
+            return false;
+        }
+    }
+    else {
+        ip_val_i32 = ip_value;
+    }
+
+    ADD_STORE(ip_val_i32, ip_addr);
 
     return true;
 }
