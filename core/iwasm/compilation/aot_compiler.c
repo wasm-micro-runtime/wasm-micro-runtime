@@ -1027,6 +1027,14 @@ aot_compile_func(AOTCompContext *comp_ctx, uint32 func_index)
         comp_ctx->builder,
         func_ctx->block_stack.block_list_head->llvm_entry_block);
 
+    /* Free any stale aot_frame left over from compiling the previous function
+       before emitting the prologue, so prologue exception paths do not observe
+       the previous function's frame_ip. */
+    if (comp_ctx->aot_frame) {
+        wasm_runtime_free(comp_ctx->aot_frame);
+        comp_ctx->aot_frame = NULL;
+    }
+
     if (comp_ctx->aux_stack_frame_type
         && comp_ctx->call_stack_features.frame_per_function) {
         INT_CONST(func_index_ref,

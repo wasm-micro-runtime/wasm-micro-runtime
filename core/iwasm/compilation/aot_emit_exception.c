@@ -182,6 +182,19 @@ aot_emit_exception(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
         LLVMPositionBuilderAtEnd(comp_ctx->builder, cond_br_else_block);
     }
 
+    /*
+     * If this exception was emitted in the function prologue before
+     * init_comp_frame() (e.g., tiny-frame operand stack overflow), the block
+     * just created has no exception_ip_phi. Clear the cached block so later
+     * exceptions in the function body create a new got_exception block with
+     * exception_ip_phi and trap-IP commit.
+     */
+    if (comp_ctx->aux_stack_frame_type && !comp_ctx->aot_frame
+        && comp_ctx->call_stack_features.trap_ip) {
+        func_ctx->got_exception_block = NULL;
+        func_ctx->exception_id_phi = NULL;
+    }
+
     return true;
 fail:
     return false;
