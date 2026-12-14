@@ -558,6 +558,119 @@ TEST_F(RelaxedSimdTest, relaxed_trunc_f32x4_s_truncates_in_range)
 }
 
 /*
+ * Regression test for the relaxed truncations on lanes that are NaN or out
+ * of the integer range. The spec allows the saturated result, or for each
+ * such lane INT32_MIN (signed) / UINT32_MAX (unsigned); the f64x2 forms put
+ * zero in lanes 2 and 3.
+ *
+ *   (module
+ *     (func (export "s_zero_lo") (result i64)
+ *       (i64x2.extract_lane 0 (i32x4.relaxed_trunc_f64x2_s_zero
+ *         (v128.const f64x2 -2147483904.0 2147483904.0))))
+ *     (func (export "s_zero_hi") (result i64) ... extract_lane 1 ...)
+ *     (func (export "u_zero_lo") (result i64)
+ *       (i64x2.extract_lane 0 (i32x4.relaxed_trunc_f64x2_u_zero
+ *         (v128.const f64x2 -1.0 4294967296.0))))
+ *     (func (export "u_zero_hi") (result i64) ... extract_lane 1 ...)
+ *     (func (export "f32_u_lo") (result i64)
+ *       (i64x2.extract_lane 0 (i32x4.relaxed_trunc_f32x4_u
+ *         (v128.const f32x4 nan 4294967296.0 -1.0 1.5))))
+ *     (func (export "f32_u_hi") (result i64) ... extract_lane 1 ...))
+ *
+ * SIMDe's relaxed f64x2 conversions wrap: -2147483904.0 gave 0x7fffff00
+ * and 2147483904.0 gave 0x80000100 on every backend, and 4294967296.0 gave
+ * 0 for the unsigned form on NEON. Its unsigned f32x4 conversion gave
+ * 0x80000000 for NaN and 4294967296.0 on x86.
+ */
+static const uint8_t RELAXED_TRUNC_OUT_OF_RANGE_WASM[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x00, 0x01, 0x7e, 0x03, 0x07, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x07, 0x47, 0x06, 0x09, 0x73, 0x5f, 0x7a, 0x65, 0x72, 0x6f, 0x5f, 0x6c,
+    0x6f, 0x00, 0x00, 0x09, 0x73, 0x5f, 0x7a, 0x65, 0x72, 0x6f, 0x5f, 0x68,
+    0x69, 0x00, 0x01, 0x09, 0x75, 0x5f, 0x7a, 0x65, 0x72, 0x6f, 0x5f, 0x6c,
+    0x6f, 0x00, 0x02, 0x09, 0x75, 0x5f, 0x7a, 0x65, 0x72, 0x6f, 0x5f, 0x68,
+    0x69, 0x00, 0x03, 0x08, 0x66, 0x33, 0x32, 0x5f, 0x75, 0x5f, 0x6c, 0x6f,
+    0x00, 0x04, 0x08, 0x66, 0x33, 0x32, 0x5f, 0x75, 0x5f, 0x68, 0x69, 0x00,
+    0x05, 0x0a, 0xa3, 0x01, 0x06, 0x1a, 0x00, 0xfd, 0x0c, 0x00, 0x00, 0x00,
+    0x20, 0x00, 0x00, 0xe0, 0xc1, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0xe0,
+    0x41, 0xfd, 0x83, 0x02, 0xfd, 0x1d, 0x00, 0x0b, 0x1a, 0x00, 0xfd, 0x0c,
+    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0xe0, 0xc1, 0x00, 0x00, 0x00, 0x20,
+    0x00, 0x00, 0xe0, 0x41, 0xfd, 0x83, 0x02, 0xfd, 0x1d, 0x01, 0x0b, 0x1a,
+    0x00, 0xfd, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0xbf, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x41, 0xfd, 0x84, 0x02, 0xfd, 0x1d,
+    0x00, 0x0b, 0x1a, 0x00, 0xfd, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xf0, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x41, 0xfd, 0x84,
+    0x02, 0xfd, 0x1d, 0x01, 0x0b, 0x1a, 0x00, 0xfd, 0x0c, 0x00, 0x00, 0xc0,
+    0x7f, 0x00, 0x00, 0x80, 0x4f, 0x00, 0x00, 0x80, 0xbf, 0x00, 0x00, 0xc0,
+    0x3f, 0xfd, 0x82, 0x02, 0xfd, 0x1d, 0x00, 0x0b, 0x1a, 0x00, 0xfd, 0x0c,
+    0x00, 0x00, 0xc0, 0x7f, 0x00, 0x00, 0x80, 0x4f, 0x00, 0x00, 0x80, 0xbf,
+    0x00, 0x00, 0xc0, 0x3f, 0xfd, 0x82, 0x02, 0xfd, 0x1d, 0x01, 0x0b
+};
+
+static void
+call_i64_export(wasm_module_inst_t inst, wasm_exec_env_t env, const char *name,
+                uint32_t *lo, uint32_t *hi)
+{
+    wasm_function_inst_t func = wasm_runtime_lookup_function(inst, name);
+    ASSERT_NE(func, nullptr) << "export `" << name << "` not found";
+    uint32_t argv[2] = { 0, 0 };
+    ASSERT_TRUE(wasm_runtime_call_wasm(env, func, 0, argv))
+        << "call_wasm `" << name
+        << "` failed: " << wasm_runtime_get_exception(inst);
+    *lo = argv[0];
+    *hi = argv[1];
+}
+
+TEST_F(RelaxedSimdTest, relaxed_trunc_out_of_range_lanes_are_spec_allowed)
+{
+    char err[128] = { 0 };
+    uint8_t buf[sizeof(RELAXED_TRUNC_OUT_OF_RANGE_WASM)];
+    memcpy(buf, RELAXED_TRUNC_OUT_OF_RANGE_WASM,
+           sizeof(RELAXED_TRUNC_OUT_OF_RANGE_WASM));
+
+    wasm_module_t module = wasm_runtime_load(buf, (uint32_t)sizeof(buf), err,
+                                             (uint32_t)sizeof(err));
+    ASSERT_NE(module, nullptr) << "load failed: " << err;
+    wasm_module_inst_t inst = wasm_runtime_instantiate(
+        module, 32768u, 32768u, err, (uint32_t)sizeof(err));
+    ASSERT_NE(inst, nullptr) << "instantiate failed: " << err;
+    wasm_exec_env_t env = wasm_runtime_create_exec_env(inst, 32768u);
+    ASSERT_NE(env, nullptr);
+
+    uint32_t l0, l1, l2, l3;
+
+    /* -2147483904.0 -> INT32_MIN either way; 2147483904.0 -> INT32_MAX
+     * (saturated) or INT32_MIN */
+    call_i64_export(inst, env, "s_zero_lo", &l0, &l1);
+    call_i64_export(inst, env, "s_zero_hi", &l2, &l3);
+    EXPECT_EQ(l0, 0x80000000u);
+    EXPECT_TRUE(l1 == 0x7fffffffu || l1 == 0x80000000u) << std::hex << l1;
+    EXPECT_EQ(l2, 0u);
+    EXPECT_EQ(l3, 0u);
+
+    /* -1.0 -> 0 (saturated) or UINT32_MAX; 4294967296.0 -> UINT32_MAX */
+    call_i64_export(inst, env, "u_zero_lo", &l0, &l1);
+    call_i64_export(inst, env, "u_zero_hi", &l2, &l3);
+    EXPECT_TRUE(l0 == 0u || l0 == 0xffffffffu) << std::hex << l0;
+    EXPECT_EQ(l1, 0xffffffffu);
+    EXPECT_EQ(l2, 0u);
+    EXPECT_EQ(l3, 0u);
+
+    /* NaN -> 0 or UINT32_MAX; 4294967296.0 -> UINT32_MAX;
+     * -1.0 -> 0 or UINT32_MAX; 1.5 -> 1 */
+    call_i64_export(inst, env, "f32_u_lo", &l0, &l1);
+    call_i64_export(inst, env, "f32_u_hi", &l2, &l3);
+    EXPECT_TRUE(l0 == 0u || l0 == 0xffffffffu) << std::hex << l0;
+    EXPECT_EQ(l1, 0xffffffffu);
+    EXPECT_TRUE(l2 == 0u || l2 == 0xffffffffu) << std::hex << l2;
+    EXPECT_EQ(l3, 1u);
+
+    wasm_runtime_destroy_exec_env(env);
+    wasm_runtime_deinstantiate(inst);
+    wasm_runtime_unload(module);
+}
+
+/*
  * Regression test for `i8x16.relaxed_swizzle` zeroing lanes whose
  * source index byte has the high bit set (>= 0x80), as required by
  * the relaxed-SIMD spec.

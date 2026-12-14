@@ -7564,21 +7564,23 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         SIMD_SINGLE_OP(simde_wasm_i32x4_trunc_sat_f32x4);
                         break;
                     }
+                    /* The other three take the saturating truncation for the
+                     * same reason: SIMDe's relaxed f64x2 conversion wraps an
+                     * out-of-range lane (-2147483904.0 gives 0x7fffff00),
+                     * which is not one of the results the spec allows. */
                     case SIMD_i32x4_relaxed_trunc_f32x4_u:
                     {
-                        SIMD_SINGLE_OP(simde_wasm_u32x4_relaxed_trunc_f32x4);
+                        SIMD_SINGLE_OP(simde_wasm_u32x4_trunc_sat_f32x4);
                         break;
                     }
                     case SIMD_i32x4_relaxed_trunc_f64x2_s_zero:
                     {
-                        SIMD_SINGLE_OP(
-                            simde_wasm_i32x4_relaxed_trunc_f64x2_zero);
+                        SIMD_SINGLE_OP(simde_wasm_i32x4_trunc_sat_f64x2_zero);
                         break;
                     }
                     case SIMD_i32x4_relaxed_trunc_f64x2_u_zero:
                     {
-                        SIMD_SINGLE_OP(
-                            simde_wasm_u32x4_relaxed_trunc_f64x2_zero);
+                        SIMD_SINGLE_OP(simde_wasm_u32x4_trunc_sat_f64x2_zero);
                         break;
                     }
                     case SIMD_f32x4_relaxed_madd:
