@@ -189,43 +189,43 @@ jobs:
                       item.get("name"), item.get("platform"),
                       item.get("status", "unknown")))
 
-          coverage_path = (
-              "product-mini/platforms/zephyr/build/"
-              "twister-all-native_sim-coverage/coverage.json")
-          core_files = ("zephyr_platform.c", "zephyr_thread.c", "zephyr_time.c", "zephyr_clock.c")
-          print("\n### Core Zephyr platform API coverage\n")
-          print("Hits can come from any native smoke test or sample. Only " +
-                ", ".join(f"`{name}`" for name in core_files) +
-                " under `core/shared/platform/zephyr/` count toward these totals.\n")
-          print("| Scope | Lines | Branches |")
-          print("| --- | ---: | ---: |")
-          try:
-              with open(coverage_path) as f:
-                  coverage = json.load(f)
-          except (OSError, ValueError):
-              coverage = {}
-          # gcovr paths are relative to --coverage-basedir (the WAMR checkout).
-          paths = {"core/shared/platform/zephyr/" + name for name in core_files}
-          by_path = {item["file"].replace("\\", "/"): item for item in coverage.get("files", [])}
-          if not paths.issubset(by_path):
-              print("| Native simulator | unavailable | unavailable |")
-          else:
-              lines = [line for path in paths for line in by_path[path].get("lines", [])]
-              branches = [
-                  branch for line in lines
-                  for branch in line.get("branches", [])
-              ]
-
-              def metric(items):
-                  total = len(items)
-                  covered = sum(item.get("count", 0) > 0 for item in items)
-                  percent = 100.0 * covered / total if total else 0.0
-                  return f"{covered}/{total} ({percent:.1f}%)"
-
-              print("| Native simulator | {} | {} |".format(
-                  metric(lines), metric(branches)))
           EOF
         working-directory: modules/wasm-micro-runtime
+
+      - name: Measure ARC kernel and userspace separately
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        working-directory: modules/wasm-micro-runtime/product-mini/platforms/zephyr
+        run: |
+          cache=build/twister-all-qemu_arc/qemu_arc_qemu_arc_hs/tests/platform-api/wamr.zephyr.platform_api.kernel/CMakeCache.txt
+          WAMR_ARC_GCOV_TOOL=$(sed -n 's/^CMAKE_GCOV:FILEPATH=//p' "$cache")
+          test -x "$WAMR_ARC_GCOV_TOOL"
+          export WAMR_ARC_GCOV_TOOL
+          result=0
+          for context in kernel userspace; do
+            python3 build_and_run.py --no-docker --coverage --sim qemu_arc \
+              --scenario "wamr.zephyr.platform_api.$context" tests/platform-api || result=1
+          done
+          exit "$result"
+
+      - name: Summarize core platform API coverage
+        if: always()
+        shell: bash
+        working-directory: modules/wasm-micro-runtime/product-mini/platforms/zephyr
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then args+=(--arc); fi
+          python3 ci_coverage_summary.py "${args[@]}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ARC kernel and userspace coverage reports
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && github.event.repository.fork == true }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: zephyr-wamr-platform-api-coverage-qemu-arc
+          path: |
+            modules/wasm-micro-runtime/product-mini/platforms/zephyr/build/twister-tests-platform-api-qemu_arc-*-coverage/coverage/
+            modules/wasm-micro-runtime/product-mini/platforms/zephyr/build/twister-tests-platform-api-qemu_arc-*-coverage/coverage.json
+          if-no-files-found: warn
 
       - name: Upload native simulator coverage
         if: ${{ always() && github.event.repository.fork == true }}

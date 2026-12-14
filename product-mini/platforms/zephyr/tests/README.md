@@ -79,7 +79,20 @@ The multithread sample command includes its `failed_join` regression scenario. T
 
 ## Informational coverage
 
-Coverage has no percentage pass threshold. `native_sim` provides measurement; QEMU ARC supplies kernel/userspace behavioral evidence. CI measures the complete native matrix; for a focused platform API run:
+Ordinary CI reports line and branch coverage for `zephyr_platform.c`, `zephyr_thread.c`, `zephyr_time.c` and `zephyr_clock.c` across the native smoke matrix. Manual runs add separate ARC kernel and userspace platform-API rows. Neither ARC scenario builds the WASI clock. Each needs a passing, runnable scenario and a nonempty core trace; percentages have no pass threshold. Only forks upload artifacts.
+
+To reproduce the CI table locally from the Zephyr samples directory:
+
+```sh
+python3 build_and_run.py --coverage --sim native_sim
+for context in kernel userspace; do
+  python3 build_and_run.py --coverage --sim qemu_arc \
+    --scenario "wamr.zephyr.platform_api.$context" tests/platform-api
+done
+python3 ci_coverage_summary.py --arc
+```
+
+For a focused native platform API run:
 
 ```sh
 python3 build_and_run.py --coverage --sim native_sim tests/platform-api

@@ -17,6 +17,7 @@ from within a Zephyr workspace."""
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -29,6 +30,10 @@ LOG_DIR = HERE / "build" / "logs"
 IMAGE = "wamr-zephyr"
 TOPDIR = "/root/zephyrproject"
 MODULE_DIR = f"{TOPDIR}/modules/wasm-micro-runtime"
+ARC_GCOV_TOOL = (
+    "/root/zephyrproject/zephyr-sdk/arc-zephyr-elf/bin/arc-zephyr-elf-gcov"
+)
+PLATFORM_API_USERSPACE_SCENARIO = "wamr.zephyr.platform_api.userspace"
 TIMEOUT_SECONDS = 30
 SCENARIO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -214,6 +219,15 @@ def twister_command(relative, simulators, use_docker, coverage=False, scenario=N
             f" --coverage --coverage-basedir {shlex.quote(module_dir)}"
             " --coverage-tool gcovr --coverage-formats html,xml"
         )
+        if (
+            simulators == ["qemu_arc"]
+            and scenario == PLATFORM_API_USERSPACE_SCENARIO
+        ):
+            command += " --extra-args CONFIG_PRIVILEGED_STACK_SIZE=4096"
+        if simulators == ["qemu_arc"]:
+            tool = ARC_GCOV_TOOL if use_docker else os.getenv("WAMR_ARC_GCOV_TOOL")
+            if tool:
+                command += f" --gcov-tool {shlex.quote(tool)}"
 
     return command
 
