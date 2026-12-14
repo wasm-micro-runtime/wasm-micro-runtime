@@ -74,9 +74,9 @@ jobs:
   # when the PR touches the nightly pipeline definition (not general source).
   gate:
     permissions:
-      # `actions: read`: the gate dedups per head SHA by listing this
-      # workflow's own runs.
-      actions: read
+      # `checks: read`: the gate reads the head commit's check runs to see
+      # whether it already has a verdict.
+      checks: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/gate.yml
@@ -173,7 +173,7 @@ jobs:
             llvm_cache_key: ${{ needs.build_llvm_libraries_on_ubuntu.outputs.cache_key }}
     steps:
       - name: checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PR_REF }}
 
@@ -181,7 +181,7 @@ jobs:
       # it is hard to use `format` to assemble the cache key
       - name: Get LLVM libraries
         id: retrieve_llvm_libs
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ./core/deps/llvm/build/bin
@@ -334,7 +334,7 @@ jobs:
 
     steps:
       - name: checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PR_REF }}
 
@@ -342,7 +342,7 @@ jobs:
       - name: Get LLVM libraries
         id: retrieve_llvm_libs
         if: endsWith(matrix.make_options_run_mode, '_JIT_BUILD_OPTIONS')
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ./core/deps/llvm/build/bin
@@ -516,14 +516,14 @@ jobs:
 
     steps:
       - name: checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PR_REF }}
 
       - name: Get LLVM libraries
         id: retrieve_llvm_libs
         if: (!endsWith(matrix.make_options, '_INTERP_BUILD_OPTIONS'))
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ./core/deps/llvm/build/bin
@@ -561,162 +561,17 @@ jobs:
         working-directory: samples/wasm-c-api
 
   build_samples_others:
+    name: samples · all
     needs: build_llvm_libraries_on_ubuntu
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-22.04]
-        include:
-          - os: ubuntu-22.04
-            llvm_cache_key: ${{ needs.build_llvm_libraries_on_ubuntu.outputs.cache_key }}
-            sanitizer: ""
-    steps:
-      - name: checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ env.PR_REF }}
-
-      - name: install-wasi-sdk-wabt
-        uses: ./.github/actions/install-wasi-sdk-wabt
-        with:
-          os: ${{ matrix.os }}
-
-      - name: Get LLVM libraries
-        id: retrieve_llvm_libs
-        uses: actions/cache@v6
-        with:
-          path: |
-            ./core/deps/llvm/build/bin
-            ./core/deps/llvm/build/include
-            ./core/deps/llvm/build/lib
-            ./core/deps/llvm/build/libexec
-            ./core/deps/llvm/build/share
-          key: ${{ matrix.llvm_cache_key }}
-
-      - name: Build wamrc
-        run: |
-          mkdir build && cd build
-          cmake -D WAMR_BUILD_SANITIZER="${{matrix.sanitizer}}" ..
-          cmake --build . --config Release --parallel 4
-        working-directory: wamr-compiler
-
-      - name: Build Sample [basic]
-        run: |
-          cd samples/basic
-          ./build.sh
-          ./run.sh
-      - name: Build Sample [file]
-        run: |
-          cd samples/file
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./src/iwasm -f wasm-app/file.wasm -d .
-      - name: Build Sample [multi-thread]
-        run: |
-          cd samples/multi-thread
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./iwasm wasm-apps/test.wasm
-      - name: Build Sample [multi-module]
-        run: |
-          cd samples/multi-module
-          mkdir build && cd build
-          cmake .. -DWAMR_BUILD_AOT=1
-          cmake --build . --config Release --parallel 4
-          ./multi_module mC.wasm
-          ./multi_module mC.aot
-      - name: Build Sample [spawn-thread]
-        run: |
-          cd samples/spawn-thread
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./spawn_thread
-      - name: Build Sample [ref-types]
-        run: |
-          cd samples/ref-types
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./hello
-
-      - name: Build Sample [wasi-threads]
-        run: |
-          cd samples/wasi-threads
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./iwasm wasm-apps/no_pthread.wasm
-
-      - name: Build Sample [shared-module]
-        run: |
-          cd samples/shared-module
-          ./build.sh
-          ./run.sh
-
-      - name: Build Sample [terminate]
-        run: |
-          cd samples/terminate
-          ./build.sh
-          ./run.sh
-
-      - name: Build Sample [native-stack-overflow]
-        run: |
-          cd samples/native-stack-overflow
-          ./build.sh
-          ./run.sh test1
-          ./run.sh test2
-
-      - name: Build Sample [native-lib]
-        run: |
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./iwasm --native-lib=./libtest_add.so --native-lib=./libtest_sqrt.so --native-lib=./libtest_hello.so --native-lib=./libtest_hello2.so wasm-app/test.wasm
-        working-directory: ./samples/native-lib
-
-      # FIXME: un-comment me after fix cmake minimum issue
-      # https://github.com/bytecodealliance/wamr-app-framework/pull/11
-      # - name: checkout wamr-app-framework
-      #   run: git clone https://github.com/bytecodealliance/wamr-app-framework.git
-
-      # - name: download wamr-app-framework dependencies
-      #   run: LVGL=0 LV_DRIVERS=0 ./download.sh
-      #   working-directory: ./wamr-app-framework/deps
-
-      # - name: Build Sample [simple]
-      #   run: |
-      #     ./build.sh -p host-interp
-      #     python3 ./sample_test_run.py $(pwd)/out
-      #     exit $?
-      #   working-directory: ./wamr-app-framework/samples/simple
-
-      - name: Build Sample [shared-heap]
-        run: |
-          cd samples/shared-heap
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Debug --parallel 4
-          ./shared_heap_test
-          ./shared_heap_test --aot
-
-      - name: Build Sample [import-func-callback]
-        run: |
-          cd samples/import-func-callback
-          mkdir build && cd build
-          cmake ..
-          cmake --build . --config Release --parallel 4
-          ./import-func-callback
-
-      - name: Build Sample [custom_section]
-        run: |
-          cd samples/custom-section
-          ./build.sh
-          ./run.sh
-          ./build.sh --aot
-          ./run.sh --aot
+    uses: ./.github/workflows/samples_test.yml
+    with:
+      os: ubuntu-22.04
+      # empty = all 22 default samples
+      samples: ""
+      llvm-cache-key: ${{ needs.build_llvm_libraries_on_ubuntu.outputs.cache_key }}
+      # env is not available in a job-level `with:`, so derive the PR merge
+      # ref from the github context instead (empty on push/dispatch).
+      ref: ${{ (github.event_name == 'pull_request_review' || github.event_name == 'pull_request') && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
 
   addr2line_tests_multi_sdk:
     needs: nightly_guard
@@ -724,7 +579,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PR_REF }}
 
@@ -734,7 +589,7 @@ jobs:
       # toolchain version changes.
       - name: Cache addr2line toolchains
         id: cache_toolchains
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ./toolchains
           key: ${{ runner.os }}-addr2line-toolchains-wasi-sdk-29.0-wasi-sdk-33.0-wabt-1.0.34-binaryen-117
@@ -1015,7 +870,7 @@ jobs:
             sanitizer: tsan
     steps:
       - name: checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PR_REF }}
 
@@ -1046,7 +901,7 @@ jobs:
       - name: Get LLVM libraries
         if: env.USE_LLVM == 'true'
         id: retrieve_llvm_libs
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ./core/deps/llvm/build/bin

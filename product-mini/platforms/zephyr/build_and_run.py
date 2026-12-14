@@ -3,16 +3,22 @@
 # Copyright (C) 2019 Intel Corporation.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Run the twister test scenarios of a WAMR Zephyr sample on a simulator.
+"""Run the twister test scenarios of the WAMR Zephyr samples and tests.
 
-Every sample carries a sample.yaml describing its twister scenarios, so the
-pass/fail verdict comes from twister itself. By default twister runs inside the
+Every test root - a sample, or a Ztest suite under tests/ - carries a
+sample.yaml or a testcase.yaml describing its twister scenarios, so the
+pass/fail verdict comes from twister itself. Given no test root, twister is
+handed this whole directory and finds them all. By default it runs inside the
 Docker image described by the Dockerfile next to this script, against the local
 checkout; with --no-docker it runs in the current environment instead, which is
-what CI does inside the Zephyr container."""
+what CI does inside the Zephyr container - and which therefore expects to be run
+from within a Zephyr workspace."""
 
 import argparse
+import hashlib
 import json
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -21,9 +27,10 @@ HERE = Path(__file__).resolve().parent
 WAMR_ROOT = HERE.parents[2]
 LOG_DIR = HERE / "build" / "logs"
 IMAGE = "wamr-zephyr"
-MODULE_DIR = "/root/zephyrproject/modules/wasm-micro-runtime"
-ZEPHYR_PLATFORM_DIR = f"{MODULE_DIR}/product-mini/platforms/zephyr"
+TOPDIR = "/root/zephyrproject"
+MODULE_DIR = f"{TOPDIR}/modules/wasm-micro-runtime"
 TIMEOUT_SECONDS = 30
+SCENARIO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 # twister platform identifier per simulator
 BOARDS = {
@@ -37,18 +44,28 @@ output:
   written to build/logs/docker-build.log.
 
   twister runs with its output on both the console and
-  build/logs/<sample>-<sim>.log, and its own exit status decides whether the
-  sample passed: each scenario in the sample's sample.yaml declares the console
-  output that a successful run must produce.
+  build/logs/<root>-<sims>.log, and its own exit status decides whether the
+  tests passed: each scenario in a sample.yaml or testcase.yaml declares the
+  console output that a successful run must produce.
 
-  A sample only declares the platforms it can run on, so asking for a
-  --sim it does not allow is not an error: twister filters the scenarios out
-  and still exits 0. The result line says SKIPPED in that case, and
-  "ok (build only)" for a scenario that was built but not run.
+  Nothing here maps test roots to platforms: twister gets every platform asked
+  for and filters each scenario against the sample.yaml or testcase.yaml that
+  declares it. Asking for a --sim no root allows is therefore not an error,
+  just a SKIPPED result line; "ok (build only)" means a scenario was built but
+  never run.
 
-  twister keeps its build trees and reports under build/twister-<sample>-<sim>/.
+  twister keeps its build trees and reports under build/twister-<root>-<sims>/.
+  Coverage runs instead use build/twister-<root>-<sims>-coverage/, with HTML at
+  coverage/index.html and machine-readable XML at coverage/coverage.xml. The
+  raw gcovr data is coverage.json.
   Everything under build/ is created by the container and therefore owned by
   root.
+
+  The applications are built from <topdir>/application, a mirror of this
+  directory that is refreshed on every run, so the workspace looks the way a
+  user's does. Only the runtime is attached from the outside, with
+  EXTRA_ZEPHYR_MODULES, because it has to be your working tree rather than the
+  clone west.yml would fetch.
 """
 
 
@@ -115,22 +132,76 @@ def image_exists():
     )
 
 
-def run_sample(sample, simulator, use_docker):
-    """Run the twister scenarios of one sample on one simulator."""
-    platform = BOARDS[simulator]
-    log_path = LOG_DIR / f"{sample}-{simulator}.log"
-    log_path.unlink(missing_ok=True)
+def resolve_test_root(requested):
+    """Validate a requested test root, given as a path relative to this
+    directory. None means all of them: twister is handed this directory and
+    finds every sample.yaml and testcase.yaml below it."""
+    if requested is None:
+        return None
+
+    relative = Path(requested)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"test path must stay below {HERE}: {requested}")
+    candidate = HERE / relative
+    if not (candidate / "sample.yaml").is_file() and not (
+        candidate / "testcase.yaml"
+    ).is_file():
+        raise ValueError(f"no sample.yaml or testcase.yaml below: {requested}")
+    return relative
+
+
+def scenario_slug(name):
+    if not name or not SCENARIO_PATTERN.fullmatch(name):
+        raise ValueError(f"invalid Twister scenario: {name}")
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower()
+    if not re.search(r"[A-Za-z0-9]", slug):
+        raise ValueError(f"invalid Twister scenario: {name}")
+    return slug
+
+
+def artifact_name(relative, simulators, scenario=None):
+    root = "-".join(relative.parts) if relative else "all"
+    artifact = f"{root}-{'-'.join(simulators)}"
+    if scenario is not None:
+        slug = scenario_slug(scenario)
+        # Keep the readable slug and add a short digest that is collision-
+        # resistant for this small trusted scenario set without claiming a
+        # mathematically collision-free name.
+        digest = hashlib.sha256(scenario.encode("utf-8")).hexdigest()[:8]
+        artifact += f"-{slug}-{digest}"
+    return artifact
+
+
+def twister_command(relative, simulators, use_docker, coverage=False, scenario=None):
+    """Build the Twister command for one test root and its simulators."""
+    artifact = artifact_name(relative, simulators, scenario)
+    if coverage:
+        artifact += "-coverage"
 
     # paths as seen by the shell running twister: inside the container when
     # dockerized, in the checkout itself otherwise
     module_dir = MODULE_DIR if use_docker else str(WAMR_ROOT)
     platform_dir = f"{module_dir}/product-mini/platforms/zephyr"
-    outdir = f"{platform_dir}/build/twister-{sample}-{simulator}"
+    outdir = f"{platform_dir}/build/twister-{artifact}"
+    platforms = " ".join(f"-p {BOARDS[name]}" for name in simulators)
+    scenario_option = f" -s {shlex.quote(scenario)}" if scenario is not None else ""
 
     command = (
-        f"west twister -T {platform_dir}/{sample} -p {platform}"
-        f" -x EXTRA_ZEPHYR_MODULES={module_dir}"
-        f" --outdir {outdir} --inline-logs --clobber-output"
+        # The workspace already exists - built by the Dockerfile, or by CI -
+        # but its application/ is whatever it was then. Mirror this directory
+        # into it so the applications under test are the ones in the working
+        # tree, exactly as a user's application/ would hold them.
+        "topdir=$(west topdir)"
+        f" && rsync -a --delete --exclude build --exclude __pycache__"
+        f" {shlex.quote(platform_dir + '/')} \"$topdir/application/\""
+        f' && cd "$topdir"'
+        f' && west twister -T "$topdir/application/{relative or ""}" {platforms}'
+        # west.yml lists WAMR, but manifest.project-filter marks it inactive so
+        # that west update leaves the checkout alone; hand the build the
+        # working tree instead
+        f" -x {shlex.quote(f'EXTRA_ZEPHYR_MODULES={module_dir}')}"
+        f"{scenario_option}"
+        f" --outdir {shlex.quote(outdir)} --inline-logs --clobber-output"
         # twister compiles with -Werror by default; the runtime is not built
         # with that in any other configuration
         f" --disable-warnings-as-errors"
@@ -138,6 +209,24 @@ def run_sample(sample, simulator, use_docker):
         # source tree, so parallel configurations of the same checkout race
         f" --jobs 1"
     )
+    if coverage:
+        command += (
+            f" --coverage --coverage-basedir {shlex.quote(module_dir)}"
+            " --coverage-tool gcovr --coverage-formats html,xml"
+        )
+
+    return command
+
+
+def run_test_root(relative, simulators, use_docker, coverage=False, scenario=None):
+    """Run one test root, or all roots, on the requested simulators."""
+    artifact = artifact_name(relative, simulators, scenario)
+    if coverage:
+        artifact += "-coverage"
+    log_path = LOG_DIR / f"{artifact}.log"
+    log_path.unlink(missing_ok=True)
+
+    command = twister_command(relative, simulators, use_docker, coverage, scenario)
 
     if not use_docker:
         argv = ["bash", "-euo", "pipefail", "-c", command]
@@ -149,8 +238,9 @@ def run_sample(sample, simulator, use_docker):
             "-v",
             # native path on the host side, posix path on the container side
             f"{WAMR_ROOT}:{MODULE_DIR}",
+            # the workspace, so that `west topdir` resolves
             "-w",
-            platform_dir,
+            TOPDIR,
             IMAGE,
             "bash",
             "-euo",
@@ -162,26 +252,30 @@ def run_sample(sample, simulator, use_docker):
     def verdict():
         """twister exits 0 in three quite different situations: a scenario ran
         and passed, a build_only scenario was built but never run, and every
-        scenario was filtered out because the sample's sample.yaml does not
-        allow this platform. Say which one happened."""
-        report_path = (
-            LOG_DIR.parent / f"twister-{sample}-{simulator}" / "twister.json"
-        )
+        scenario was filtered out because no sample.yaml or testcase.yaml
+        allows the platform. Say which one happened."""
+        report_path = LOG_DIR.parent / f"twister-{artifact}" / "twister.json"
         try:
             suites = json.loads(report_path.read_text())["testsuites"]
         except (OSError, KeyError, ValueError):
             return "ok"
 
-        if not suites or all(
-            suite.get("status") == "filtered" for suite in suites
-        ):
-            return "SKIPPED (no scenario declares this platform)"
-        if not any(suite.get("runnable") for suite in suites):
+        ran = [
+            suite for suite in suites if suite.get("status") != "filtered"
+        ]
+        if not ran:
+            return "SKIPPED (no scenario declares these platforms)"
+        if not any(suite.get("runnable") for suite in ran):
             return "ok (build only)"
+        if len(ran) < len(suites):
+            return f"ok ({len(ran)} of {len(suites)} scenarios, rest filtered)"
         return "ok"
 
     return run_streamed(
-        argv, log_path, f"{sample} on {simulator} ({platform})", verdict
+        argv,
+        log_path,
+        f"{relative or 'every sample and test'} on {', '.join(simulators)}",
+        verdict,
     )
 
 
@@ -194,8 +288,7 @@ def main():
     parser.add_argument(
         "sample",
         nargs="?",
-        default="simple",
-        help="sample directory name (default: simple)",
+        help="sample or tests/... test root; every one of them by default",
     )
     parser.add_argument(
         "--build",
@@ -208,11 +301,21 @@ def main():
         help="run west in the current environment instead of in the container",
     )
     parser.add_argument(
+        "--coverage",
+        action="store_true",
+        help="measure informational Twister coverage with gcovr",
+    )
+    parser.add_argument(
+        "--scenario",
+        help="run one exact Twister scenario and include it in artifact names",
+    )
+    parser.add_argument(
         "--sim",
         choices=sorted(BOARDS),
         action="append",
         dest="simulators",
-        help="simulator to run on, repeatable (default: native_sim)",
+        help="simulator to run on, repeatable; all of them by default, since"
+        " each sample.yaml or testcase.yaml declares the ones it allows",
     )
     args = parser.parse_args()
 
@@ -221,18 +324,22 @@ def main():
     if args.build:
         return 0 if build_image() else 1
 
-    # accept "simple", "./simple" and "simple/" alike
-    sample = Path(args.sample).name
-    if not (HERE / sample / "sample.yaml").is_file():
-        parser.error(f"unknown sample: {args.sample}")
+    try:
+        test_root = resolve_test_root(args.sample)
+        if args.scenario is not None:
+            scenario_slug(args.scenario)
+    except ValueError as error:
+        parser.error(str(error))
 
     use_docker = not args.no_docker
     if use_docker and not image_exists() and not build_image():
         return 1
 
-    for simulator in args.simulators or ["native_sim"]:
-        if not run_sample(sample, simulator, use_docker):
-            return 1
+    simulators = args.simulators or (["native_sim"] if args.coverage else sorted(BOARDS))
+    if not run_test_root(
+        test_root, simulators, use_docker, args.coverage, args.scenario
+    ):
+        return 1
 
     print("all done")
     return 0
