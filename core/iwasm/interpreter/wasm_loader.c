@@ -10563,7 +10563,7 @@ reserve_block_ret(WASMLoaderContext *loader_ctx, uint8 opcode,
             /* The result is in place. A br in the block left the offset of
              * the block it branched to, which is not this one's when the
              * end of this block can still be reached */
-            loader_ctx->dynamic_offset = block->dynamic_offset + cell;
+            loader_ctx->dynamic_offset = (int16)(block->dynamic_offset + cell);
         }
         return true;
     }
