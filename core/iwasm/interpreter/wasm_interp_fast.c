@@ -7568,6 +7568,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                      * same reason: SIMDe's relaxed f64x2 conversion wraps an
                      * out-of-range lane (-2147483904.0 gives 0x7fffff00),
                      * which is not one of the results the spec allows. */
+                    /* NOLINTBEGIN(clang-analyzer-core.NullDereference) */
                     case SIMD_i32x4_relaxed_trunc_f32x4_u:
                     {
                         SIMD_SINGLE_OP(simde_wasm_u32x4_trunc_sat_f32x4);
@@ -7583,6 +7584,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         SIMD_SINGLE_OP(simde_wasm_u32x4_trunc_sat_f64x2_zero);
                         break;
                     }
+                    /* NOLINTEND(clang-analyzer-core.NullDereference) */
                     case SIMD_f32x4_relaxed_madd:
                     {
                         SIMD_TRIPLE_OP(simde_wasm_f32x4_relaxed_madd);
