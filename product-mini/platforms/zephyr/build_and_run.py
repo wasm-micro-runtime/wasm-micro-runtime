@@ -15,7 +15,9 @@ what CI does inside the Zephyr container - and which therefore expects to be run
 from within a Zephyr workspace."""
 
 import argparse
+import hashlib
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -28,6 +30,7 @@ IMAGE = "wamr-zephyr"
 TOPDIR = "/root/zephyrproject"
 MODULE_DIR = f"{TOPDIR}/modules/wasm-micro-runtime"
 TIMEOUT_SECONDS = 30
+SCENARIO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 # twister platform identifier per simulator
 BOARDS = {
@@ -147,14 +150,31 @@ def resolve_test_root(requested):
     return relative
 
 
-def artifact_name(relative, simulators):
+def scenario_slug(name):
+    if not name or not SCENARIO_PATTERN.fullmatch(name):
+        raise ValueError(f"invalid Twister scenario: {name}")
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower()
+    if not re.search(r"[A-Za-z0-9]", slug):
+        raise ValueError(f"invalid Twister scenario: {name}")
+    return slug
+
+
+def artifact_name(relative, simulators, scenario=None):
     root = "-".join(relative.parts) if relative else "all"
-    return f"{root}-{'-'.join(simulators)}"
+    artifact = f"{root}-{'-'.join(simulators)}"
+    if scenario is not None:
+        slug = scenario_slug(scenario)
+        # Keep the readable slug and add a short digest that is collision-
+        # resistant for this small trusted scenario set without claiming a
+        # mathematically collision-free name.
+        digest = hashlib.sha256(scenario.encode("utf-8")).hexdigest()[:8]
+        artifact += f"-{slug}-{digest}"
+    return artifact
 
 
-def twister_command(relative, simulators, use_docker, coverage=False):
-    """Build the Twister shell command for one test root and its simulators."""
-    artifact = artifact_name(relative, simulators)
+def twister_command(relative, simulators, use_docker, coverage=False, scenario=None):
+    """Build the Twister command for one test root and its simulators."""
+    artifact = artifact_name(relative, simulators, scenario)
     if coverage:
         artifact += "-coverage"
 
@@ -164,6 +184,7 @@ def twister_command(relative, simulators, use_docker, coverage=False):
     platform_dir = f"{module_dir}/product-mini/platforms/zephyr"
     outdir = f"{platform_dir}/build/twister-{artifact}"
     platforms = " ".join(f"-p {BOARDS[name]}" for name in simulators)
+    scenario_option = f" -s {shlex.quote(scenario)}" if scenario is not None else ""
 
     command = (
         # The workspace already exists - built by the Dockerfile, or by CI -
@@ -179,6 +200,7 @@ def twister_command(relative, simulators, use_docker, coverage=False):
         # that west update leaves the checkout alone; hand the build the
         # working tree instead
         f" -x {shlex.quote(f'EXTRA_ZEPHYR_MODULES={module_dir}')}"
+        f"{scenario_option}"
         f" --outdir {shlex.quote(outdir)} --inline-logs --clobber-output"
         # twister compiles with -Werror by default; the runtime is not built
         # with that in any other configuration
@@ -196,15 +218,15 @@ def twister_command(relative, simulators, use_docker, coverage=False):
     return command
 
 
-def run_test_root(relative, simulators, use_docker, coverage=False):
+def run_test_root(relative, simulators, use_docker, coverage=False, scenario=None):
     """Run one test root, or all roots, on the requested simulators."""
-    artifact = artifact_name(relative, simulators)
+    artifact = artifact_name(relative, simulators, scenario)
     if coverage:
         artifact += "-coverage"
     log_path = LOG_DIR / f"{artifact}.log"
     log_path.unlink(missing_ok=True)
 
-    command = twister_command(relative, simulators, use_docker, coverage)
+    command = twister_command(relative, simulators, use_docker, coverage, scenario)
 
     if not use_docker:
         argv = ["bash", "-euo", "pipefail", "-c", command]
@@ -284,6 +306,10 @@ def main():
         help="measure informational Twister coverage with gcovr",
     )
     parser.add_argument(
+        "--scenario",
+        help="run one exact Twister scenario and include it in artifact names",
+    )
+    parser.add_argument(
         "--sim",
         choices=sorted(BOARDS),
         action="append",
@@ -300,6 +326,8 @@ def main():
 
     try:
         test_root = resolve_test_root(args.sample)
+        if args.scenario is not None:
+            scenario_slug(args.scenario)
     except ValueError as error:
         parser.error(str(error))
 
@@ -308,7 +336,9 @@ def main():
         return 1
 
     simulators = args.simulators or (["native_sim"] if args.coverage else sorted(BOARDS))
-    if not run_test_root(test_root, simulators, use_docker, args.coverage):
+    if not run_test_root(
+        test_root, simulators, use_docker, args.coverage, args.scenario
+    ):
         return 1
 
     print("all done")
