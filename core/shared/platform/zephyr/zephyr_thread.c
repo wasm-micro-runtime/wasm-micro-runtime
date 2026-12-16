@@ -119,6 +119,24 @@ sync_pool_ranges_overlap(uintptr_t first_start, uintptr_t first_end,
 }
 
 static bool
+pool_owner_valid(k_tid_t owner)
+{
+#if defined(CONFIG_USERSPACE)
+    /* The supervisor provisioning the pool need not have created the owner.
+     * Zephyr 3.7's k_object_is_valid() checks the caller's access, not the
+     * requested type or initialization state. Inspect the same registry as
+     * thread_pool_storage_valid() without changing permissions on failure. */
+    const struct k_object *object = k_object_find(owner);
+
+    return object != NULL && object->type == K_OBJ_THREAD
+           && (object->flags & K_OBJ_FLAG_INITIALIZED) != 0;
+#else
+    ARG_UNUSED(owner);
+    return true;
+#endif
+}
+
+static bool
 sync_pool_matches(const wamr_zephyr_sync_pool_t *pool, k_tid_t wamr_user_thread)
 {
     return wamr_sync_pool_owner == wamr_user_thread
@@ -170,14 +188,17 @@ wamr_zephyr_sync_pool_prepare(const wamr_zephyr_sync_pool_t *pool,
         return BHT_ERROR;
     }
 
-    k_object_access_grant(wamr_user_thread, k_current_get());
-    if (!k_object_is_valid(wamr_user_thread, K_OBJ_THREAD)) {
+    if (!pool_owner_valid(wamr_user_thread)) {
         return BHT_ERROR;
     }
 
     prepare_state = atomic_get(&wamr_sync_pool_prepare_state);
     if (prepare_state == WAMR_SYNC_POOL_PREPARED) {
-        return sync_pool_matches(pool, wamr_user_thread) ? BHT_OK : BHT_ERROR;
+        if (!sync_pool_matches(pool, wamr_user_thread)) {
+            return BHT_ERROR;
+        }
+        k_object_access_grant(wamr_user_thread, k_current_get());
+        return BHT_OK;
     }
     if (prepare_state != WAMR_SYNC_POOL_UNPREPARED
         || !atomic_cas(&wamr_sync_pool_prepare_state, WAMR_SYNC_POOL_UNPREPARED,
@@ -221,6 +242,7 @@ wamr_zephyr_sync_pool_prepare(const wamr_zephyr_sync_pool_t *pool,
         k_object_access_grant(&pool->condvars[i], wamr_user_thread);
     }
 
+    k_object_access_grant(wamr_user_thread, k_current_get());
     wamr_sync_pool = *pool;
     wamr_sync_pool_owner = wamr_user_thread;
     k_mutex_unlock(pool->management_lock);
@@ -302,12 +324,7 @@ wamr_zephyr_thread_pool_prepare(const wamr_zephyr_thread_pool_t *pool,
     }
 #endif
 
-    /* Object validation checks the caller's permissions even in supervisor
-     * mode. The provisioner may differ from the thread that created the root.
-     * Grant uses registered-object lookup, so an unknown address is ignored.
-     */
-    k_object_access_grant(root_tid, k_current_get());
-    if (!k_object_is_valid(root_tid, K_OBJ_THREAD)) {
+    if (!pool_owner_valid(root_tid)) {
         os_printf(
             "WAMR Zephyr thread pool prepare failed: invalid root object\n");
         return BHT_ERROR;
@@ -324,8 +341,10 @@ wamr_zephyr_thread_pool_prepare(const wamr_zephyr_thread_pool_t *pool,
         if (!matches) {
             os_printf("WAMR Zephyr thread pool prepare failed: pool is already "
                       "bound to different storage or root\n");
+            return BHT_ERROR;
         }
-        return matches ? BHT_OK : BHT_ERROR;
+        k_object_access_grant(root_tid, k_current_get());
+        return BHT_OK;
     }
 
     for (i = 0; i < pool->thread_count; i++) {
@@ -334,6 +353,7 @@ wamr_zephyr_thread_pool_prepare(const wamr_zephyr_thread_pool_t *pool,
                               root_tid);
     }
 
+    k_object_access_grant(root_tid, k_current_get());
     wamr_thread_pool = *pool;
     wamr_thread_pool_owner = root_tid;
     return BHT_OK;
