@@ -31,6 +31,26 @@ on:
         type: boolean
         required: false
         default: true
+      release_zip:
+        description: "If the zip archives are in the release, in addition to tar.gz"
+        type: boolean
+        required: false
+        default: false
+      release_macos:
+        description: "If the macOS binaries (wamrc, iwasm) are in the release"
+        type: boolean
+        required: false
+        default: false
+      release_windows:
+        description: "If the Windows binaries (wamrc, iwasm) are in the release"
+        type: boolean
+        required: false
+        default: false
+      release_iwasm_gc_eh:
+        description: "If the iwasm-gc-eh binaries are in the release"
+        type: boolean
+        required: false
+        default: false
 
 # Cancel any in-flight jobs for the same PR/branch so there's only one active
 # at a time
@@ -94,6 +114,7 @@ jobs:
       contents: read
       actions: write
     needs: [create_tag, create_release]
+    if: ${{ inputs.release_macos }}
     uses: ./.github/workflows/build_llvm_libraries.yml
     with:
       os: "macos-15-intel"
@@ -104,6 +125,7 @@ jobs:
       contents: read
       actions: write
     needs: [create_tag, create_release]
+    if: ${{ inputs.release_windows }}
     uses: ./.github/workflows/build_llvm_libraries.yml
     with:
       os: "windows-2022"
@@ -117,6 +139,7 @@ jobs:
     needs: [create_tag, create_release, build_llvm_libraries_on_ubuntu_2204]
     uses: ./.github/workflows/build_wamrc.yml
     with:
+      with_zip: ${{ inputs.release_zip }}
       llvm_cache_key: ${{ needs.build_llvm_libraries_on_ubuntu_2204.outputs.cache_key }}
       release: true
       runner: ubuntu-22.04
@@ -128,8 +151,10 @@ jobs:
     permissions:
       contents: write # upload release artifact
     needs: [create_tag, create_release, build_llvm_libraries_on_macos]
+    if: ${{ inputs.release_macos }}
     uses: ./.github/workflows/build_wamrc.yml
     with:
+      with_zip: ${{ inputs.release_zip }}
       llvm_cache_key: ${{ needs.build_llvm_libraries_on_macos.outputs.cache_key }}
       release: true
       runner: macos-15-intel
@@ -140,8 +165,10 @@ jobs:
     permissions:
       contents: write # upload release artifact
     needs: [create_tag, create_release, build_llvm_libraries_on_windows]
+    if: ${{ inputs.release_windows }}
     uses: ./.github/workflows/build_wamrc.yml
     with:
+      with_zip: ${{ inputs.release_zip }}
       llvm_cache_key: ${{ needs.build_llvm_libraries_on_windows.outputs.cache_key }}
       release: true
       runner: windows-2022
@@ -156,6 +183,8 @@ jobs:
     needs: [create_tag, create_release, build_llvm_libraries_on_ubuntu_2204]
     uses: ./.github/workflows/build_iwasm_release.yml
     with:
+      with_zip: ${{ inputs.release_zip }}
+      with_gc_eh: ${{ inputs.release_iwasm_gc_eh }}
       cwd: product-mini/platforms/linux
       llvm_cache_key: ${{ needs.build_llvm_libraries_on_ubuntu_2204.outputs.cache_key }}
       runner: ubuntu-22.04
@@ -167,8 +196,11 @@ jobs:
     permissions:
       contents: write # upload release artifact
     needs: [create_tag, create_release, build_llvm_libraries_on_macos]
+    if: ${{ inputs.release_macos }}
     uses: ./.github/workflows/build_iwasm_release.yml
     with:
+      with_zip: ${{ inputs.release_zip }}
+      with_gc_eh: ${{ inputs.release_iwasm_gc_eh }}
       cwd: product-mini/platforms/darwin
       llvm_cache_key: ${{ needs.build_llvm_libraries_on_macos.outputs.cache_key }}
       runner: macos-15-intel
@@ -179,8 +211,11 @@ jobs:
     permissions:
       contents: write # upload release artifact
     needs: [create_tag, create_release, build_llvm_libraries_on_windows]
+    if: ${{ inputs.release_windows }}
     uses: ./.github/workflows/build_iwasm_release.yml
     with:
+      with_zip: ${{ inputs.release_zip }}
+      with_gc_eh: ${{ inputs.release_iwasm_gc_eh }}
       cwd: product-mini/platforms/windows
       llvm_cache_key: ${{ needs.build_llvm_libraries_on_windows.outputs.cache_key }}
       runner: windows-2022
