@@ -44,9 +44,7 @@ to continue attending WAMR-TSC meetings as an observer.
 
 ## Section 4. Responsibilities of the WAMR-TSC
 
-Subject to such policies as may be set by the BA TSC, the WAMR WAMR-TSC is
-responsible for all technical development within the WAMR  project,
-including:
+WAMR WAMR-TSC is responsible for all technical development within the WAMR  project, including:
 
 * Setting release dates.
 * Release quality standards.
