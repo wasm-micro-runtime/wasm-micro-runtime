@@ -15422,7 +15422,7 @@ re_scan:
                         if (castflags > 3) {
                             set_error_buf(error_buf, error_buf_size,
                                           "invalid castflags");
-                            break;
+                            goto fail;
                         }
                         src_nullable =
                             (castflags == 1) || (castflags == 3) ? true : false;
