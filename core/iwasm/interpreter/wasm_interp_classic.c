@@ -1837,8 +1837,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                                 frame_sp += cell_num_to_copy;
                                             }
 
-                                            /* advance to handler */
-                                            HANDLE_OP_END();
+                                            goto exception_handler_found;
                                         }
                                         break;
                                     }
@@ -1900,8 +1899,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                         }
                                         /* catch_all has no exception values */
 
-                                        /* advance to handler */
-                                        HANDLE_OP_END();
+                                        goto exception_handler_found;
                                     }
                                     default:
                                         wasm_set_exception(
@@ -1958,6 +1956,11 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 wasm_set_exception(
                     module, "WASM_OP_THROW hit the bottom of the frame stack");
                 goto got_exception;
+
+            exception_handler_found:
+                /* Dispatch outside the handler-search loops: HANDLE_OP_END
+                 * uses continue in switch-based interpreter builds. */
+                HANDLE_OP_END();
             }
 
             HANDLE_OP(EXT_OP_TRY)

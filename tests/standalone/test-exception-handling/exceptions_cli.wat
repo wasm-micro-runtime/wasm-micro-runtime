@@ -1,0 +1,42 @@
+;; Copyright (C) 2026
+;; SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+(module
+  (tag $bad_input (param i32))
+  (tag $internal_err)
+  (func $validate (param $n i32)
+    (local.get $n)
+    (i32.const 0)
+    (i32.lt_s)
+    (if (then
+      (i32.const 1001)
+      (throw $bad_input)
+    ))
+  )
+  (func (export "safe_process") (param $n i32) (result i32)
+    (try $outer (result i32)
+      (do
+        (local.get $n)
+        (i32.const 999)
+        (i32.eq)
+        (if (then (throw $internal_err)))
+        (local.get $n)
+        (call $validate)
+        (local.get $n)
+        (i32.const 2)
+        (i32.mul)
+      )
+      (catch $bad_input
+        (drop)
+        (i32.const -1)
+      )
+      (catch_all (rethrow $outer))
+    )
+  )
+  (func (export "catch_all") (result i32)
+    (try (result i32)
+      (do (throw $internal_err))
+      (catch_all (i32.const 7))
+    )
+  )
+)
