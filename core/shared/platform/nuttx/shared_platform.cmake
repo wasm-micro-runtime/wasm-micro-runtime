@@ -17,6 +17,8 @@ endif()
 include_directories(${PLATFORM_SHARED_DIR})
 include_directories(${PLATFORM_SHARED_DIR}/../include)
 
+# NuttX has no mremap().
+set(MREMAP_EXISTS FALSE CACHE INTERNAL "NuttX has no mremap" FORCE)
 include (${CMAKE_CURRENT_LIST_DIR}/../common/posix/platform_api_posix.cmake)
 
 include (${SHARED_DIR}/utils/uncommon/shared_uncommon.cmake)
