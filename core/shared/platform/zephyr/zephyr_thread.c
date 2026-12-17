@@ -428,6 +428,7 @@ enum {
 
 enum {
     WAMR_DETACH_TEST_EXITED_CLAIMED,
+    WAMR_DETACH_TEST_COMPLETION_ENQUEUED,
 };
 
 __weak void
@@ -793,6 +794,10 @@ os_thread_complete(void *return_value)
     else if (thread_data->state == WAMR_THREAD_DETACHED_RUNNING) {
         thread_data_list_remove_locked(thread_data);
         detached_thread_data_list_add_locked(thread_data);
+        zmutex_unlock(&thread_pool_lock);
+
+        WAMR_DETACH_TEST_HOOK(WAMR_DETACH_TEST_COMPLETION_ENQUEUED);
+        return;
     }
     zmutex_unlock(&thread_pool_lock);
 }
