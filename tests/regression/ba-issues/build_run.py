@@ -249,7 +249,7 @@ def build_iwasm(runtime: str, platform: str, coverage: bool,
     if coverage:
         cmake_args.append("-DCOLLECT_CODE_COVERAGE=1")
     # runtimes with LLVM (JIT/AOT) need an explicit LLVM_DIR
-    if llvm_dir:
+    if llvm_dir and (os.path.isdir(llvm_dir) or "-DWAMR_BUILD_JIT=1" in flags):
         cmake_args.append(f"-DLLVM_DIR={llvm_dir}")
     run_cmd(cmake_args, cwd=build_dir, what=f"Configure iwasm {runtime} (cmake)")
     run_cmd(["make", "-j", "4"], cwd=build_dir, what=f"Build iwasm {runtime} (make)")
