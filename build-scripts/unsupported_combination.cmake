@@ -104,3 +104,12 @@ if(WAMR_BUILD_SIMD EQUAL 1)
   check_classic_interp_error("Unsupported build configuration: SIMD + CLASSIC_INTERP")
   check_fast_jit_error("Unsupported build configuration: SIMD + FAST_JIT")
 endif()
+
+# The AOT and JIT compilers read a SIMD sub-opcode as one byte, so they would
+# take the relaxed-SIMD sub-opcodes (0x100 and up) for other instructions.
+if(WAMR_BUILD_RELAXED_SIMD EQUAL 1)
+  check_aot_mode_error("Unsupported build configuration: RELAXED_SIMD + AOT")
+  check_classic_interp_error("Unsupported build configuration: RELAXED_SIMD + CLASSIC_INTERP")
+  check_fast_jit_error("Unsupported build configuration: RELAXED_SIMD + FAST_JIT")
+  check_llvm_jit_error("Unsupported build configuration: RELAXED_SIMD + JIT")
+endif()

@@ -89,6 +89,7 @@
         "WAMR_BUILD_FAST_INTERP": "1",
 
         "WAMR_BUILD_SIMD": "1",
+        "WAMR_BUILD_RELAXED_SIMD": "1",
         "WAMR_BUILD_GC": "1",
         "WAMR_BUILD_STRINGREF": "1",
         "WAMR_BUILD_OPCODE_COUNTER": "1"

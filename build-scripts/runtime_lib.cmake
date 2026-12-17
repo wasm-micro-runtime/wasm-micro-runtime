@@ -115,10 +115,10 @@ if (WAMR_BUILD_WASM_SPEC1 EQUAL 1 AND WAMR_BUILD_WASM_SPEC2 EQUAL 1)
     "Set exactly one of them.")
 endif ()
 
-# WAMR does not implement Wasm 3.0 completely (Relaxed SIMD, Custom Annotation
-# Syntax, JS String Builtins and the up-to-date Exception Handling proposal are
-# missing, and GC, Multi-Memory and Memory64 are incomplete or limited to some
-# running modes), so the preset is not offered.  Asking for it is a
+# WAMR does not implement Wasm 3.0 completely (Custom Annotation Syntax, JS
+# String Builtins and the up-to-date Exception Handling proposal are missing,
+# and Relaxed SIMD, GC, Multi-Memory and Memory64 are incomplete or limited to
+# some running modes), so the preset is not offered.  Asking for it is a
 # configuration error: fail the configure step, and let the caller express what
 # it needs with WAMR_BUILD_WASM_SPEC2 plus the individual feature switches.
 if (WAMR_BUILD_WASM_SPEC3)
@@ -126,7 +126,7 @@ if (WAMR_BUILD_WASM_SPEC3)
   message (FATAL_ERROR
     "WAMR_BUILD_WASM_SPEC3 is not supported: WAMR does not implement Wasm 3.0 "
     "completely. Missing or limited Wasm 3.0 proposals:\n"
-    "  \"Relaxed SIMD\": not implemented\n"
+    "  \"Relaxed SIMD\": fast-interp only\n"
     "  \"Custom Annotation Syntax in the Text Format\": not implemented\n"
     "  \"JS String Builtins\": not implemented (WAMR_BUILD_STRINGREF is the "
     "phase-1 \"Reference-Typed Strings\" proposal, not \"JS String Builtins\")\n"
