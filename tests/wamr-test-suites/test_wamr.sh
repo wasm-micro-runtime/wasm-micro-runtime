@@ -46,6 +46,7 @@ function help()
                                             (e.g., ubsan, tsan, asan, posan)."
     echo "-A use the specified wamrc command instead of building it"
     echo "-N enable extended const expression feature"
+    echo "-u build iwasm without unaligned memory accesses (WAMR_DISABLE_UNALIGNED_ADDR_ACCESS=1)"
     echo "-U enable full unit test (passes FULL_TEST=ON to cmake when -s unit is used)"
     echo "   unit tests skip fast-jit and multi-tier-jit until cases are available"
     echo "-r [requirement name] [N [N ...]] specify a requirement name followed by one or more"
@@ -67,6 +68,7 @@ COLLECT_CODE_COVERAGE=0
 ENABLE_SIMD=0
 ENABLE_GC=0
 ENABLE_EXTENDED_CONST_EXPR=0
+DISABLE_UNALIGNED_ADDR_ACCESS=0
 ENABLE_MEMORY64=0
 ENABLE_MULTI_MEMORY=0
 ENABLE_XIP=0
@@ -97,7 +99,7 @@ REQUIREMENT_NAME=""
 # Initialize an empty array for subrequirement IDs
 SUBREQUIREMENT_IDS=()
 
-while getopts ":s:cabgvt:m:MCpSXexwWEPGQF:j:T:r:A:NU" opt
+while getopts ":s:cabgvt:m:MCpSXexwWEPGQF:j:T:r:A:NUu" opt
 do
     OPT_PARSED="TRUE"
     case $opt in
@@ -204,6 +206,10 @@ do
         N)
         echo "enable extended const expression feature"
         ENABLE_EXTENDED_CONST_EXPR=1
+        ;;
+        u)
+        echo "disable unaligned memory accesses"
+        DISABLE_UNALIGNED_ADDR_ACCESS=1
         ;;
         U)
         echo "enable full unit test (FULL_TEST=ON)"
@@ -1241,6 +1247,10 @@ function trigger()
 
     if [[ ${ENABLE_EXTENDED_CONST_EXPR} == 1 ]]; then
         EXTRA_COMPILE_FLAGS+=" -DWAMR_BUILD_EXTENDED_CONST_EXPR=1"
+    fi
+
+    if [[ ${DISABLE_UNALIGNED_ADDR_ACCESS} == 1 ]]; then
+        EXTRA_COMPILE_FLAGS+=" -DWAMR_DISABLE_UNALIGNED_ADDR_ACCESS=1"
     fi
 
     if [[ ${ENABLE_DEBUG_VERSION} == 1 ]]; then

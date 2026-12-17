@@ -5803,9 +5803,10 @@ reserve_block_ret(WASMLoaderContext *loader_ctx, uint8 opcode,
         if (!(emit_data = loader_malloc(size, error_buf, error_buf_size)))
             return false;
 
-        cells = emit_data;
-        src_offsets = (int16 *)(cells + value_count);
+        /* the offsets first, so that they are aligned */
+        src_offsets = (int16 *)emit_data;
         dst_offsets = (uint16 *)(src_offsets + value_count);
+        cells = (uint8 *)(dst_offsets + value_count);
 
         /* insert op_copy before else opcode */
         if (opcode == WASM_OP_ELSE)
@@ -6208,8 +6209,9 @@ copy_params_to_dynamic_space(WASMLoaderContext *loader_ctx, char *error_buf,
     if (!(emit_data = loader_malloc(size, error_buf, error_buf_size)))
         return false;
 
-    cells = emit_data;
-    src_offsets = (int16 *)(cells + param_count);
+    /* the offsets first, so that they are aligned */
+    src_offsets = (int16 *)emit_data;
+    cells = (uint8 *)(src_offsets + param_count);
 
     if (is_if_block)
         condition_offset = *loader_ctx->frame_offset;
@@ -7282,13 +7284,13 @@ re_scan:
                                 int32 offset =
                                     (int32)((uint8 *)handle_table[opcode_tmp]
                                             - (uint8 *)handle_table[0]);
-                                *(int32 *)(p_code_compiled_tmp
-                                           - sizeof(int32)) = offset;
+                                STORE_U32(p_code_compiled_tmp - sizeof(int32),
+                                          (uint32)offset);
 #else
                                 /* emit uint32 label address in 32-bit target */
-                                *(uint32 *)(p_code_compiled_tmp
-                                            - sizeof(uint32)) =
-                                    (uint32)(uintptr_t)handle_table[opcode_tmp];
+                                STORE_U32(p_code_compiled_tmp - sizeof(uint32),
+                                          (uint32)(uintptr_t)
+                                              handle_table[opcode_tmp]);
 #endif
 #endif /* end of WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS */
 #else  /* else of WASM_ENABLE_LABELS_AS_VALUES */
@@ -7369,11 +7371,12 @@ re_scan:
                     /* emit int32 relative offset in 64-bit target */
                     int32 offset = (int32)((uint8 *)handle_table[opcode_tmp]
                                            - (uint8 *)handle_table[0]);
-                    *(int32 *)(p_code_compiled_tmp - sizeof(int32)) = offset;
+                    STORE_U32(p_code_compiled_tmp - sizeof(int32),
+                              (uint32)offset);
 #else
                     /* emit uint32 label address in 32-bit target */
-                    *(uint32 *)(p_code_compiled_tmp - sizeof(uint32)) =
-                        (uint32)(uintptr_t)handle_table[opcode_tmp];
+                    STORE_U32(p_code_compiled_tmp - sizeof(uint32),
+                              (uint32)(uintptr_t)handle_table[opcode_tmp]);
 #endif
 #endif /* end of WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS */
 #else  /* else of WASM_ENABLE_LABELS_AS_VALUES */

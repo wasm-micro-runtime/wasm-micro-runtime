@@ -148,6 +148,7 @@ The same rule applies to the `product-mini` platform files and to the top-level 
 | [WAMR_DISABLE_APP_ENTRY](#exclude-wamr-application-entry-functions)                                      | Disable app entry                    |
 | [WAMR_DISABLE_HW_BOUND_CHECK](#disable-boundary-check-with-hardware-trap)                                | Disable hardware bound check         |
 | [WAMR_DISABLE_STACK_HW_BOUND_CHECK](#disable-native-stack-boundary-check-with-hardware-trap)             | Disable stack hardware bound check   |
+| [WAMR_DISABLE_UNALIGNED_ADDR_ACCESS](#disable-unaligned-memory-access)                                   | Disable unaligned memory access      |
 | [WAMR_DISABLE_WAKEUP_BLOCKING_OP](#disable-async-wakeup-of-blocking-operation)                           | Disable wakeup blocking operation    |
 | [WAMR_DISABLE_WRITE_GS_BASE](#disable-writing-the-linear-memory-base-address-to-x86-gs-segment-register) | Disable write GS base                |
 | [WAMR_TEST_GC](#test-garbage-collection)                                                                 | Test garbage collection              |
@@ -365,6 +366,13 @@ Use fast jit as the first tier and LLVM JIT as the second tier.
 
 > [!NOTE]
 > This feature lets blocking threads terminate asynchronously. If you disable it, blocking threads may never finish when asked to exit.
+
+### **Disable unaligned memory access**
+
+- **WAMR_DISABLE_UNALIGNED_ADDR_ACCESS**=1/0, default to off. Unaligned access is used on x86 and AArch64 targets; set this to 1 to build for those targets as if they required aligned access, as other targets do.
+
+> [!NOTE]
+> With `WAMR_BUILD_SANITIZER=ubsan`, this also turns on UBSan's alignment check, which is off otherwise.
 
 ### **tail call feature**
 

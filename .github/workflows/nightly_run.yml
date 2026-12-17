@@ -62,6 +62,7 @@ env:
   EXTENDED_CONST_EXPR_TEST_OPTIONS: "-s spec -b -P -N"
   MULTI_MODULES_TEST_OPTIONS: "-s spec -b -P -M"
   SIMD_TEST_OPTIONS: "-s spec -b -P -S"
+  GC_TEST_OPTIONS: "-s spec -b -P -G"
   THREADS_TEST_OPTIONS: "-s spec -b -P -p"
   X86_32_TARGET_TEST_OPTIONS: "-m x86_32"
   WASI_TEST_OPTIONS: "-s wasi_certification -w"
@@ -959,6 +960,60 @@ jobs:
         run: ./test_wamr.sh ${{ env.X86_32_TARGET_TEST_OPTIONS }} ${{ matrix.test_option }} -t ${{ matrix.running_mode }}
         working-directory: ./tests/wamr-test-suites
 
+  # The interpreters on targets that do not allow unaligned access (32-bit
+  # Arm, RISC-V and Xtensa, for example), modelled on x86_32 with UBSan,
+  # which checks alignment in this build only
+  test_strict_alignment:
+    needs: nightly_guard
+    if: ${{ !cancelled() && needs.nightly_guard.outputs.run == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - running_mode: "classic-interp"
+            test_option: $DEFAULT_TEST_OPTIONS
+          - running_mode: "classic-interp"
+            test_option: $GC_TEST_OPTIONS
+          - running_mode: "fast-interp"
+            test_option: $DEFAULT_TEST_OPTIONS
+          - running_mode: "fast-interp"
+            test_option: $GC_TEST_OPTIONS
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PR_REF }}
+
+      - name: Set-up OCaml
+        if: matrix.test_option == '$GC_TEST_OPTIONS'
+        uses: ocaml/setup-ocaml@93303b622b2522e4411e295f9e77411a24912ac7 # v3
+        with:
+          ocaml-compiler: 4.13
+
+      - name: Set-up Ocamlbuild
+        if: matrix.test_option == '$GC_TEST_OPTIONS'
+        run: opam install ocamlbuild dune menhir
+
+      - name: install x32 support libraries
+        run: sudo apt-get update && sudo apt-get install -y g++-multilib
+
+      - name: run tests
+        if: matrix.test_option != '$GC_TEST_OPTIONS'
+        timeout-minutes: 40
+        run: ./test_wamr.sh ${{ env.X86_32_TARGET_TEST_OPTIONS }} ${{ matrix.test_option }} -t ${{ matrix.running_mode }} -T ubsan -u
+        working-directory: ./tests/wamr-test-suites
+
+      - name: run gc tests
+        if: matrix.test_option == '$GC_TEST_OPTIONS'
+        timeout-minutes: 40
+        run: |
+          eval $(opam env)
+          ./test_wamr.sh ${{ env.X86_32_TARGET_TEST_OPTIONS }} ${{ matrix.test_option }} -t ${{ matrix.running_mode }} -T ubsan -u
+        working-directory: ./tests/wamr-test-suites
+
   report_failure:
     needs:
       - nightly_guard
@@ -971,6 +1026,7 @@ jobs:
       - build_samples_others
       - addr2line_tests_multi_sdk
       - test
+      - test_strict_alignment
     if: ${{ always() && github.event_name == 'schedule' && needs.nightly_guard.outputs.run == 'true' && contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-22.04
     permissions:
