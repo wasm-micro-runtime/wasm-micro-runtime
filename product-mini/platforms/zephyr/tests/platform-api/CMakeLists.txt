@@ -11,3 +11,9 @@ else()
                              src/test_sync.c src/test_thread.c src/test_time.c
                              src/test_unsupported.c)
 endif()
+
+# An embedded gcov dump has a bounded heap. Instrument the target of this
+# measurement, not the syscall/test harness; keep native full-smoke unchanged.
+if(CONFIG_COVERAGE AND CONFIG_ARC)
+  zephyr_compile_options("-fprofile-filter-files=.*/core/shared/platform/zephyr/.*")
+endif()
