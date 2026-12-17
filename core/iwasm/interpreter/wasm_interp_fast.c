@@ -23,6 +23,7 @@
 
 #if WASM_ENABLE_SIMDE != 0
 #include "simde/wasm/simd128.h"
+bh_static_assert(sizeof(V128) == sizeof(simde_v128_t));
 #endif
 
 typedef int32 CellType_I32;
@@ -5872,19 +5873,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 goto call_func_from_entry;
             }
 #if WASM_ENABLE_SIMDE != 0
-#define SIMD_V128_TO_SIMDE_V128(s_v)                                    \
-    ({                                                                  \
-        bh_assert(sizeof(V128) == sizeof(simde_v128_t));                \
-        simde_v128_t se_v;                                              \
-        bh_memcpy_s(&se_v, sizeof(simde_v128_t), &(s_v), sizeof(V128)); \
-        se_v;                                                           \
-    })
-
-#define SIMDE_V128_TO_SIMD_V128(sv, v)                                \
-    do {                                                              \
-        bh_assert(sizeof(V128) == sizeof(simde_v128_t));              \
-        bh_memcpy_s(&(v), sizeof(V128), &(sv), sizeof(simde_v128_t)); \
-    } while (0)
+#define SIMD_V128_TO_SIMDE_V128(v) simde_wasm_v128_load(&(v))
+#define SIMDE_V128_TO_SIMD_V128(sv, v) simde_wasm_v128_store(&(v), (sv))
 
             HANDLE_OP(WASM_OP_SIMD_PREFIX)
             {

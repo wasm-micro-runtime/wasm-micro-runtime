@@ -32,6 +32,7 @@ env:
   PR_REF: ${{ (github.event_name == 'pull_request_review' || github.event_name == 'pull_request') && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
   # For Spec Test
   DEFAULT_TEST_OPTIONS: "-s spec -b"
+  SIMD_TEST_OPTIONS: "-s spec -b -S"
   MULTI_MODULES_TEST_OPTIONS: "-s spec -b -M"
   THREADS_TEST_OPTIONS: "-s spec -b -p"
   WASI_TEST_OPTIONS: "-s wasi_certification -w"
@@ -180,6 +181,9 @@ jobs:
             $THREADS_TEST_OPTIONS,
             $WASI_TEST_OPTIONS,
           ]
+        include:
+          - running_mode: "fast-interp"
+            test_option: $SIMD_TEST_OPTIONS
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
