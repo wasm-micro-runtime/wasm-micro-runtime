@@ -357,12 +357,12 @@ assign_table_init_value(AOTModuleInstance *module_inst, AOTModule *module,
             uint32 type_idx;
 
             if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-                init_values =
-                    (WASMStructNewInitValues *)init_expr->u.unary.v.data;
+                init_values = (WASMStructNewInitValues *)
+                                  init_expr->u.unary.v.gc_init.data;
                 type_idx = init_values->type_idx;
             }
             else {
-                type_idx = init_expr->u.unary.v.type_index;
+                type_idx = init_expr->u.unary.v.gc_init.type_index;
             }
 
             struct_type = (WASMStructType *)module->types[type_idx];
@@ -411,13 +411,13 @@ assign_table_init_value(AOTModuleInstance *module_inst, AOTModule *module,
             uint32 type_idx, len;
 
             if (flag == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                type_idx = init_expr->u.unary.v.array_new_default.type_index;
-                len = init_expr->u.unary.v.array_new_default.length;
+                type_idx = init_expr->u.unary.v.gc_init.type_index;
+                len = init_expr->u.unary.v.gc_init.length;
                 arr_init_val = &empty_val;
             }
             else {
                 init_values =
-                    (WASMArrayNewInitValues *)init_expr->u.unary.v.data;
+                    (WASMArrayNewInitValues *)init_expr->u.unary.v.gc_init.data;
                 type_idx = init_values->type_idx;
                 len = init_values->length;
 
@@ -648,12 +648,12 @@ global_instantiate(AOTModuleInstance *module_inst, AOTModule *module,
                 uint32 type_idx;
 
                 if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-                    init_values =
-                        (WASMStructNewInitValues *)init_expr->u.unary.v.data;
+                    init_values = (WASMStructNewInitValues *)
+                                      init_expr->u.unary.v.gc_init.data;
                     type_idx = init_values->type_idx;
                 }
                 else {
-                    type_idx = init_expr->u.unary.v.type_index;
+                    type_idx = init_expr->u.unary.v.gc_init.type_index;
                 }
 
                 struct_type = (WASMStructType *)module->types[type_idx];
@@ -703,14 +703,13 @@ global_instantiate(AOTModuleInstance *module_inst, AOTModule *module,
                 uint32 type_idx, len;
 
                 if (flag == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                    type_idx =
-                        init_expr->u.unary.v.array_new_default.type_index;
-                    len = init_expr->u.unary.v.array_new_default.length;
+                    type_idx = init_expr->u.unary.v.gc_init.type_index;
+                    len = init_expr->u.unary.v.gc_init.length;
                     arr_init_val = &empty_val;
                 }
                 else {
-                    init_values =
-                        (WASMArrayNewInitValues *)init_expr->u.unary.v.data;
+                    init_values = (WASMArrayNewInitValues *)
+                                      init_expr->u.unary.v.gc_init.data;
                     type_idx = init_values->type_idx;
                     len = init_values->length;
 

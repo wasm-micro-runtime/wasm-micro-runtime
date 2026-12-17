@@ -131,3 +131,35 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
 }
+
+TEST_F(WasmGCTest, Test_gc_init_expr_default_nonzero_type_idx)
+{
+    uint32 argv[1] = { 0 };
+    auto call_i32 = [&](const char *name) -> uint32 {
+        func_inst = wasm_runtime_lookup_function(module_inst, name);
+        EXPECT_NE(func_inst, nullptr) << name;
+        EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, argv))
+            << name;
+        return argv[0];
+    };
+
+    ASSERT_TRUE(load_wasm_file("gc_init_expr_default.wasm"));
+    module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                           sizeof(error_buf));
+    ASSERT_NE(module_inst, nullptr) << error_buf;
+
+    exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(exec_env, nullptr);
+
+    EXPECT_EQ(call_i32("arr_default_len"), 4u);
+    EXPECT_EQ(call_i32("arr_new_elem"), 7u);
+    EXPECT_EQ(call_i32("arr_fixed_elem"), 20u);
+    EXPECT_EQ(call_i32("list_default_data_is_null"), 1u);
+    EXPECT_EQ(call_i32("list_default_len"), 0u);
+    EXPECT_EQ(call_i32("node_neighbors_len"), 0u);
+    EXPECT_EQ(call_i32("node_id"), 42u);
+
+    wasm_runtime_destroy_exec_env(exec_env);
+    wasm_runtime_deinstantiate(module_inst);
+    wasm_runtime_unload(module);
+}

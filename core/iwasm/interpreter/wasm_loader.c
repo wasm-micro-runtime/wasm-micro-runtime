@@ -567,7 +567,7 @@ destroy_init_expr_data_recursive(WASMModule *module, void *data)
                     field_type, ref_type, REF_TYPE_ARRAYREF, NULL,
                     module->types, module->type_count)) {
                 destroy_init_expr_data_recursive(
-                    module, struct_init_values->fields[i].data);
+                    module, struct_init_values->fields[i].gc_init.data);
             }
         }
     }
@@ -584,7 +584,7 @@ destroy_init_expr_data_recursive(WASMModule *module, void *data)
                     elem_type, elem_ref_type, REF_TYPE_ARRAYREF, NULL,
                     module->types, module->type_count)) {
                 destroy_init_expr_data_recursive(
-                    module, array_init_values->elem_data[i].data);
+                    module, array_init_values->elem_data[i].gc_init.data);
             }
         }
     }
@@ -650,7 +650,8 @@ fail:
         && (cur_value->gc_opcode == WASM_OP_STRUCT_NEW
             || cur_value->gc_opcode == WASM_OP_ARRAY_NEW
             || cur_value->gc_opcode == WASM_OP_ARRAY_NEW_FIXED)) {
-        destroy_init_expr_data_recursive(ctx->module, cur_value->value.data);
+        destroy_init_expr_data_recursive(ctx->module,
+                                         cur_value->value.gc_init.data);
     }
     return false;
 #endif
@@ -668,7 +669,7 @@ destroy_const_expr_stack(ConstExprContext *ctx, bool free_exprs)
                 || ctx->stack[i].gc_opcode == WASM_OP_ARRAY_NEW
                 || ctx->stack[i].gc_opcode == WASM_OP_ARRAY_NEW_FIXED)) {
             destroy_init_expr_data_recursive(ctx->module,
-                                             ctx->stack[i].value.data);
+                                             ctx->stack[i].value.gc_init.data);
         }
     }
 #endif
@@ -697,7 +698,7 @@ destroy_init_expr(WASMModule *module, InitializerExpression *expr)
     if (expr->init_expr_type == INIT_EXPR_TYPE_STRUCT_NEW
         || expr->init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW
         || expr->init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
-        destroy_init_expr_data_recursive(module, expr->u.unary.v.data);
+        destroy_init_expr_data_recursive(module, expr->u.unary.v.gc_init.data);
     }
 #endif
 
@@ -754,6 +755,7 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
     flag = read_uint8(p);
 
     while (flag != WASM_OP_END) {
+        memset(&cur_value, 0, sizeof(cur_value));
         switch (flag) {
             /* i32.const */
             case INIT_EXPR_TYPE_I32_CONST:
@@ -1237,7 +1239,8 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                             }
                         }
 
-                        cur_value.data = struct_init_values;
+                        cur_value.gc_init.type_index = type_idx;
+                        cur_value.gc_init.data = struct_init_values;
                         wasm_set_refheaptype_typeidx(
                             &cur_ref_type.ref_ht_typeidx, false, type_idx);
                         if (!push_const_expr_stack(
@@ -1255,8 +1258,7 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                     }
                     case WASM_OP_STRUCT_NEW_DEFAULT:
                     {
-                        read_leb_uint32(p, p_end, cur_value.type_index);
-                        type_idx = cur_value.type_index;
+                        read_leb_uint32(p, p_end, type_idx);
 
                         if (!check_type_index(module, module->type_count,
                                               type_idx, error_buf,
@@ -1270,8 +1272,9 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                             goto fail;
                         }
 
-                        cur_value.type_index = type_idx;
-                        cur_value.data = NULL;
+                        cur_value.gc_init.type_index = type_idx;
+                        cur_value.gc_init.data = NULL;
+
                         wasm_set_refheaptype_typeidx(
                             &cur_ref_type.ref_ht_typeidx, false, type_idx);
                         if (!push_const_expr_stack(
@@ -1295,8 +1298,7 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                         uint64 total_size;
                         uint8 elem_type;
 
-                        read_leb_uint32(p, p_end, cur_value.type_index);
-                        type_idx = cur_value.type_index;
+                        read_leb_uint32(p, p_end, type_idx);
 
                         if (!check_type_index(module, module->type_count,
                                               type_idx, error_buf,
@@ -1360,7 +1362,9 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                                     goto fail;
                                 }
 
-                                cur_value.data = array_init_values;
+                                cur_value.gc_init.type_index = type_idx;
+                                cur_value.gc_init.length = len_val.i32;
+                                cur_value.gc_init.data = array_init_values;
                             }
                             else {
                                 /* WASM_OP_ARRAY_NEW_FIXED */
@@ -1396,7 +1400,9 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                                     }
                                 }
 
-                                cur_value.data = array_init_values;
+                                cur_value.gc_init.type_index = type_idx;
+                                cur_value.gc_init.length = len;
+                                cur_value.gc_init.data = array_init_values;
                             }
                         }
                         else {
@@ -1416,8 +1422,9 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                             }
                             len = len_val.i32;
 
-                            cur_value.array_new_default.type_index = type_idx;
-                            cur_value.array_new_default.length = len;
+                            cur_value.gc_init.type_index = type_idx;
+                            cur_value.gc_init.length = len;
+                            cur_value.gc_init.data = NULL;
                         }
 
                         wasm_set_refheaptype_typeidx(

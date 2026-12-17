@@ -977,7 +977,7 @@ destroy_init_expr(InitializerExpression *expr)
     if (expr->init_expr_type == INIT_EXPR_TYPE_STRUCT_NEW
         || expr->init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW
         || expr->init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
-        wasm_runtime_free(expr->u.unary.v.data);
+        wasm_runtime_free(expr->u.unary.v.gc_init.data);
     }
 #endif
 
@@ -1280,7 +1280,8 @@ load_init_expr(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
             free_if_fail = true;
             init_values->count = field_count;
             init_values->type_idx = type_idx;
-            expr->u.unary.v.data = init_values;
+            expr->u.unary.v.gc_init.type_index = type_idx;
+            expr->u.unary.v.gc_init.data = init_values;
 
             if (type_idx >= module->type_count) {
                 set_error_buf(error_buf, error_buf_size,
@@ -1318,7 +1319,8 @@ load_init_expr(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
             break;
         }
         case INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT:
-            read_uint32(buf, buf_end, expr->u.unary.v.type_index);
+            read_uint32(buf, buf_end, expr->u.unary.v.gc_init.type_index);
+            expr->u.unary.v.gc_init.data = NULL;
             break;
         case INIT_EXPR_TYPE_ARRAY_NEW:
         case INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT:
@@ -1341,8 +1343,9 @@ load_init_expr(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
             }
 
             if (init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                expr->u.unary.v.array_new_default.type_index = type_idx;
-                expr->u.unary.v.array_new_default.length = length;
+                expr->u.unary.v.gc_init.type_index = type_idx;
+                expr->u.unary.v.gc_init.length = length;
+                expr->u.unary.v.gc_init.data = NULL;
             }
             else {
                 uint32 i, elem_size, elem_data_count;
@@ -1353,7 +1356,9 @@ load_init_expr(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
                     return false;
                 }
                 free_if_fail = true;
-                expr->u.unary.v.data = init_values;
+                expr->u.unary.v.gc_init.type_index = type_idx;
+                expr->u.unary.v.gc_init.length = length;
+                expr->u.unary.v.gc_init.data = init_values;
 
                 init_values->type_idx = type_idx;
                 init_values->length = length;
@@ -1421,7 +1426,7 @@ load_init_expr(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
 fail:
 #if WASM_ENABLE_GC != 0
     if (free_if_fail) {
-        wasm_runtime_free(expr->u.unary.v.data);
+        wasm_runtime_free(expr->u.unary.v.gc_init.data);
     }
 #else
     (void)free_if_fail;

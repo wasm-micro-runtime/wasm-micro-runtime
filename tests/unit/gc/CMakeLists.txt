@@ -30,6 +30,7 @@ wamr_unit_test_copy_wasm_files(gc_test
   FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/func1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/func2.wasm
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/gc_init_expr_default.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/global1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/nested_array_elem_any.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/nested_struct_field_any.wasm

@@ -1072,13 +1072,16 @@ instantiate_struct_global_recursive(WASMModule *module,
 
                 if (wasm_type->type_flag == WASM_TYPE_STRUCT) {
                     WASMStructNewInitValues *init_values1 =
-                        (WASMStructNewInitValues *)wasm_value->data;
+                        (WASMStructNewInitValues *)wasm_value->gc_init.data;
                     WASMStructObjectRef field =
                         instantiate_struct_global_recursive(
                             module, module_inst, heap_type,
                             init_values1 ? INIT_EXPR_TYPE_STRUCT_NEW
                                          : INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT,
                             init_values1, error_buf, error_buf_size);
+                    if (!field) {
+                        return NULL;
+                    }
                     field_value.gc_obj = (WASMObjectRef)field;
                     wasm_struct_obj_set_field(struct_obj, field_idx,
                                               &field_value);
@@ -1358,12 +1361,12 @@ globals_instantiate(WASMModule *module, WASMModuleInstance *module_inst,
                 uint32 type_idx;
 
                 if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-                    init_values =
-                        (WASMStructNewInitValues *)init_expr->u.unary.v.data;
+                    init_values = (WASMStructNewInitValues *)
+                                      init_expr->u.unary.v.gc_init.data;
                     type_idx = init_values->type_idx;
                 }
                 else {
-                    type_idx = init_expr->u.unary.v.type_index;
+                    type_idx = init_expr->u.unary.v.gc_init.type_index;
                 }
 
                 struct_obj = instantiate_struct_global_recursive(
@@ -1386,14 +1389,13 @@ globals_instantiate(WASMModule *module, WASMModuleInstance *module_inst,
                 uint32 type_idx, len;
 
                 if (flag == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                    type_idx =
-                        init_expr->u.unary.v.array_new_default.type_index;
-                    len = init_expr->u.unary.v.array_new_default.length;
+                    type_idx = init_expr->u.unary.v.gc_init.type_index;
+                    len = init_expr->u.unary.v.gc_init.length;
                     array_init_value = &empty_value;
                 }
                 else {
-                    init_values =
-                        (WASMArrayNewInitValues *)init_expr->u.unary.v.data;
+                    init_values = (WASMArrayNewInitValues *)
+                                      init_expr->u.unary.v.gc_init.data;
                     type_idx = init_values->type_idx;
                     len = init_values->length;
 
@@ -3151,11 +3153,11 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
 
                     if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
                         init_values = (WASMStructNewInitValues *)
-                                          init_expr->u.unary.v.data;
+                                          init_expr->u.unary.v.gc_init.data;
                         type_idx = init_values->type_idx;
                     }
                     else {
-                        type_idx = init_expr->u.unary.v.type_index;
+                        type_idx = init_expr->u.unary.v.gc_init.type_index;
                     }
 
                     struct_type = (WASMStructType *)module->types[type_idx];
@@ -3206,14 +3208,13 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
                     uint32 type_idx, len;
 
                     if (flag == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                        type_idx =
-                            init_expr->u.unary.v.array_new_default.type_index;
-                        len = init_expr->u.unary.v.array_new_default.length;
+                        type_idx = init_expr->u.unary.v.gc_init.type_index;
+                        len = init_expr->u.unary.v.gc_init.length;
                         arr_init_val = &empty_val;
                     }
                     else {
-                        init_values =
-                            (WASMArrayNewInitValues *)init_expr->u.unary.v.data;
+                        init_values = (WASMArrayNewInitValues *)
+                                          init_expr->u.unary.v.gc_init.data;
                         type_idx = init_values->type_idx;
                         len = init_values->length;
 
