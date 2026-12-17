@@ -4981,11 +4981,13 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #if WASM_ENABLE_SIMDE != 0
             HANDLE_OP(EXT_OP_COPY_STACK_TOP_V128)
             {
+                V128 tmp_v128;
+
                 addr1 = GET_OFFSET();
                 addr2 = GET_OFFSET();
 
-                PUT_V128_TO_ADDR(frame_lp + addr2,
-                                 GET_V128_FROM_ADDR(frame_lp + addr1));
+                tmp_v128 = GET_V128_FROM_ADDR(frame_lp + addr1);
+                PUT_V128_TO_ADDR(frame_lp + addr2, tmp_v128);
 
 #if WASM_ENABLE_GC != 0
                 /* Ignore constants because they are not reference */
