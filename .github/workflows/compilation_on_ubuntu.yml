@@ -378,6 +378,15 @@ jobs:
           python3 build_run.py
         working-directory: tests/regression/ba-issues
 
+      # The runtimes are built with ASan. clang's also checks the ranges of
+      # the copies it emits for struct assignments (memcpy-param-overlap),
+      # which gcc's does not, so the fast interpreter runs under both.
+      - name: Build and run the fast-interp regression tests with clang
+        run: |
+          rm -rf build
+          CC=clang CXX=clang++ python3 build_run.py --mode fast-interp
+        working-directory: tests/regression/ba-issues
+
   # TODO: name this `sample · wasm-c-api · <mode>` once the matrix carries short
   # labels; today the display name is the whole option string. See section 3.5.
   build_samples_wasm_c_api:

@@ -861,10 +861,18 @@ trunc_f64_to_int(WASMModuleInstance *module, uint8 *frame_ip, uint32 *frame_lp,
 #define CELL_SIZE (sizeof(uint8) * 2)
 #endif
 
-static bool
+/* Only multi-value blocks get here: keep it out of the body of
+   wasm_interp_call_func_bytecode */
+#ifdef _MSC_VER
+#define COPY_STACK_VALUES_NOINLINE __declspec(noinline)
+#else
+#define COPY_STACK_VALUES_NOINLINE __attribute__((noinline))
+#endif
+
+static COPY_STACK_VALUES_NOINLINE bool
 copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
 #if WASM_ENABLE_GC != 0
-                  uint8 *frame_ref,
+                  uint8 *frame_ref, uint32 local_cell_num,
 #endif
                   uint32 total_cell_num, const uint8 *cells,
                   const int16 *src_offsets, const uint16 *dst_offsets)
@@ -876,7 +884,7 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
     bool ret = false;
     uint32 buf[16] = { 0 }, i;
     uint32 *tmp_buf = buf;
-    uint8 cell;
+    uint8 cell, j;
     int16 src, buf_index = 0;
     uint16 dst;
 #if WASM_ENABLE_GC != 0
@@ -909,21 +917,22 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
     for (i = 0; i < arity; i++) {
         cell = cells[i * CELL_SIZE];
         src = src_offsets[i];
-        if (cell == 1) {
-            tmp_buf[buf_index] = frame_lp[src];
+        /* 1 cell, 2 cells, or 4 for a v128 */
+        for (j = 0; j < cell; j++) {
+            /* frame_lp is the lp of the running frame, it is not NULL */
+            /* NOLINTNEXTLINE(clang-analyzer-core.NullDereference) */
+            tmp_buf[buf_index + j] = frame_lp[src + j];
 #if WASM_ENABLE_GC != 0
-            tmp_ref_buf[buf_index] = frame_ref[src];
-            frame_ref[src] = 0;
-#endif
-        }
-        else {
-            tmp_buf[buf_index] = frame_lp[src];
-            tmp_buf[buf_index + 1] = frame_lp[src + 1];
-#if WASM_ENABLE_GC != 0
-            tmp_ref_buf[buf_index] = frame_ref[src];
-            tmp_ref_buf[buf_index + 1] = frame_ref[src + 1];
-            frame_ref[src] = 0;
-            frame_ref[src + 1] = 0;
+            /* Constants are not references and have no slot in frame_ref.
+               A local keeps its value, so it keeps its flag too */
+            if (src >= 0) {
+                tmp_ref_buf[buf_index + j] = frame_ref[src + j];
+                if ((uint32)src >= local_cell_num)
+                    frame_ref[src + j] = 0;
+            }
+            else {
+                tmp_ref_buf[buf_index + j] = 0;
+            }
 #endif
         }
         buf_index += cell;
@@ -934,18 +943,10 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
     for (i = 0; i < arity; i++) {
         cell = cells[i * CELL_SIZE];
         dst = dst_offsets[i];
-        if (cell == 1) {
-            frame_lp[dst] = tmp_buf[buf_index];
+        for (j = 0; j < cell; j++) {
+            frame_lp[dst + j] = tmp_buf[buf_index + j];
 #if WASM_ENABLE_GC != 0
-            frame_ref[dst] = tmp_ref_buf[buf_index];
-#endif
-        }
-        else {
-            frame_lp[dst] = tmp_buf[buf_index];
-            frame_lp[dst + 1] = tmp_buf[buf_index + 1];
-#if WASM_ENABLE_GC != 0
-            frame_ref[dst] = tmp_ref_buf[buf_index];
-            frame_ref[dst + 1] = tmp_ref_buf[buf_index + 1];
+            frame_ref[dst + j] = tmp_ref_buf[buf_index + j];
 #endif
         }
         buf_index += cell;
@@ -1029,8 +1030,8 @@ fail:
             }                                                              \
             else {                                                         \
                 if (!copy_stack_values(module, frame_lp, arity, frame_ref, \
-                                       total_cell, cells, src_offsets,     \
-                                       dst_offsets))                       \
+                                       local_cell_num, total_cell, cells,  \
+                                       src_offsets, dst_offsets))          \
                     goto got_exception;                                    \
             }                                                              \
         }                                                                  \
@@ -5024,7 +5025,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
                 if (!copy_stack_values(module, frame_lp, values_count,
 #if WASM_ENABLE_GC != 0
-                                       frame_ref,
+                                       frame_ref, local_cell_num,
 #endif
                                        total_cell, cells, src_offsets,
                                        dst_offsets))
