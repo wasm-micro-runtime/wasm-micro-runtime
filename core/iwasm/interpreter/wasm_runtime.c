@@ -452,8 +452,8 @@ memory_instantiate(WASMModuleInstance *module_inst, WASMModuleInstance *parent,
     if (memory_idx == 0) {
         memory->heap_data = memory->memory_data + heap_offset;
         memory->heap_data_end = memory->heap_data + heap_size;
-        memory->memory_data_end = memory->memory_data + memory_data_size;
     }
+    memory->memory_data_end = memory->memory_data + memory_data_size;
 
     /* Initialize heap */
     if (memory_idx == 0 && heap_size > 0) {
