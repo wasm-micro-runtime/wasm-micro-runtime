@@ -155,7 +155,7 @@ is_frame_per_function(WASMExecEnv *exec_env)
     return module->feature_flags & WASM_FEATURE_FRAME_PER_FUNCTION;
 }
 
-#if WASM_ENABLE_DUMP_CALL_STACK != 0
+#if WASM_ENABLE_DUMP_CALL_STACK != 0 && WASM_ENABLE_GC != 0
 static bool
 is_frame_func_idx_disabled(WASMExecEnv *exec_env)
 {
@@ -4496,7 +4496,9 @@ bool
 aot_create_call_stack(struct WASMExecEnv *exec_env)
 {
     AOTModuleInstance *module_inst = (AOTModuleInstance *)exec_env->module_inst;
+#if WASM_ENABLE_GC != 0
     AOTModule *module = (AOTModule *)module_inst->module;
+#endif
     uint32 n = 0;
 
     void *top_frame = get_top_frame(exec_env);
@@ -4514,8 +4516,8 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
     top_frame = get_top_frame(exec_env);
     while (n-- > 0) {
         uint32 func_index, ip_offset;
-        uint32 *lp = NULL;
 #if WASM_ENABLE_GC != 0
+        uint32 *lp = NULL;
         uint32 *sp = NULL;
         uint8 *frame_ref = NULL;
 #endif
@@ -4528,15 +4530,17 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
             AOTFrame *frame = (AOTFrame *)top_frame;
             func_index = (uint32)frame->func_index;
             ip_offset = (uint32)frame->ip_offset;
-            lp = frame->lp;
 #if WASM_ENABLE_GC != 0
+            lp = frame->lp;
             sp = frame->sp;
             frame_ref = frame->frame_ref;
 #endif
         }
         WASMCApiFrame frame = { 0 };
+#if WASM_ENABLE_GC != 0
         uint32 max_local_cell_num = 0, max_stack_cell_num = 0;
         uint32 all_cell_num, lp_size;
+#endif
 
         frame.instance = module_inst;
         frame.module_offset = 0;
@@ -4544,6 +4548,7 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
         frame.func_offset = ip_offset;
         frame.func_name_wp = get_func_name_from_index(module_inst, func_index);
 
+#if WASM_ENABLE_GC != 0
         if (!is_frame_func_idx_disabled(exec_env)) {
             if (func_index >= module->import_func_count) {
                 uint32 aot_func_idx = func_index - module->import_func_count;
@@ -4561,11 +4566,7 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
         }
 
         all_cell_num = max_local_cell_num + max_stack_cell_num;
-#if WASM_ENABLE_GC == 0
-        lp_size = all_cell_num * 4;
-#else
         lp_size = align_uint(all_cell_num * 5, 4);
-#endif
         if (lp_size > 0 && !is_tiny_frame(exec_env)) {
             if (!(frame.lp = wasm_runtime_malloc(lp_size))) {
                 destroy_c_api_frames(module_inst->frames);
@@ -4573,7 +4574,6 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
             }
             bh_memcpy_s(frame.lp, lp_size, lp, lp_size);
 
-#if WASM_ENABLE_GC != 0
             uint32 local_ref_flags_cell_num =
                 module->func_local_ref_flags[frame.func_index]
                     .local_ref_flag_cell_num;
@@ -4584,8 +4584,8 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
             /* copy local ref flags from AOT module */
             bh_memcpy_s(frame.frame_ref, local_ref_flags_cell_num,
                         local_ref_flags, local_ref_flags_cell_num);
-#endif
         }
+#endif
 
         if (!bh_vector_append(module_inst->frames, &frame)) {
             if (frame.lp)
