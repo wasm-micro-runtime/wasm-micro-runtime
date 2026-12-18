@@ -2741,6 +2741,7 @@ load_text_section(const uint8 *buf, const uint8 *buf_end, AOTModule *module,
 
     /* The layout is: literal size + literal + code (with plt table) */
     read_uint32(buf, buf_end, module->literal_size);
+    CHECK_BUF(buf, buf_end, module->literal_size);
 
     /* literal data is at beginning of the text section */
     module->literal = (uint8 *)buf;
