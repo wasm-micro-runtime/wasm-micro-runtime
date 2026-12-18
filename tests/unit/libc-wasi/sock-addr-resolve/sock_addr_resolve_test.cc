@@ -98,3 +98,115 @@ TEST_F(LibcWasiTest, sock_addr_resolve_oversized_capacity)
     EXPECT_NE(strstr(wasm_runtime_get_exception(inst), "out of bounds"),
               nullptr);
 }
+
+/*
+ * The mask of an addr-pool entry is parsed as a long and then stored in a
+ * uint8: a value above the address family's maximum used to wrap instead of
+ * failing (256 became 0, 300 became 44), silently widening the allowlist.
+ * The parse must reject it with an explicit error before the cast.
+ *
+ * Each case loads its own module so the fixture's instance, which keeps an
+ * empty allowlist, is not disturbed.
+ */
+static bool
+instantiate_with_addr_pool(const char *addr_pool[], uint32_t addr_pool_size,
+                          wasm_module_t *out_module,
+                          wasm_module_inst_t *out_inst, char *error_buf,
+                          uint32_t error_buf_size)
+{
+    uint8_t wasm_buf[sizeof(sock_addr_resolve_wasm)];
+
+    /* The loader may modify the buffer, so each call gets its own copy */
+    bh_memcpy_s(wasm_buf, sizeof(wasm_buf), sock_addr_resolve_wasm,
+                sizeof(sock_addr_resolve_wasm));
+    *out_module = wasm_runtime_load(wasm_buf, sizeof(wasm_buf), error_buf,
+                                    error_buf_size);
+    if (!*out_module) {
+        return false;
+    }
+    /* An empty allowlist keeps the call off the network */
+    wasm_runtime_set_wasi_args(*out_module, nullptr, 0, nullptr, 0, nullptr,
+                               0, nullptr, 0);
+    wasm_runtime_set_wasi_addr_pool(*out_module, addr_pool, addr_pool_size);
+    *out_inst = wasm_runtime_instantiate(*out_module, 8192, 8192, error_buf,
+                                         error_buf_size);
+    return *out_inst != nullptr;
+}
+
+static void
+release_addr_pool_module(wasm_module_t module, wasm_module_inst_t inst)
+{
+    if (inst) {
+        wasm_runtime_deinstantiate(inst);
+    }
+    if (module) {
+        wasm_runtime_unload(module);
+    }
+}
+
+TEST_F(LibcWasiTest, addr_pool_accepts_masks_in_range)
+{
+    const char *addr_pool[] = { "192.168.0.0/24", "::1/128" };
+    wasm_module_t module = nullptr;
+    wasm_module_inst_t inst = nullptr;
+    char error_buf[256] = { 0 };
+
+    EXPECT_TRUE(instantiate_with_addr_pool(
+        addr_pool, sizeof(addr_pool) / sizeof(addr_pool[0]), &module, &inst,
+        error_buf, sizeof(error_buf)))
+        << error_buf;
+    release_addr_pool_module(module, inst);
+}
+
+TEST_F(LibcWasiTest, addr_pool_rejects_masks_wrapped_to_uint8)
+{
+    /* 256 wraps to 0 and 300 wraps to 44, both valid masks after the cast */
+    const char *addr_pool[] = { "192.168.0.0/256" };
+    const char *addr_pool6[] = { "::1/300" };
+    wasm_module_t module = nullptr;
+    wasm_module_inst_t inst = nullptr;
+    char error_buf[256] = { 0 };
+
+    EXPECT_FALSE(instantiate_with_addr_pool(
+        addr_pool, sizeof(addr_pool) / sizeof(addr_pool[0]), &module, &inst,
+        error_buf, sizeof(error_buf)));
+    EXPECT_NE(strstr(error_buf, "mask 256 is out of range"), nullptr)
+        << error_buf;
+    release_addr_pool_module(module, inst);
+
+    module = nullptr;
+    inst = nullptr;
+    memset(error_buf, 0, sizeof(error_buf));
+    EXPECT_FALSE(instantiate_with_addr_pool(
+        addr_pool6, sizeof(addr_pool6) / sizeof(addr_pool6[0]), &module, &inst,
+        error_buf, sizeof(error_buf)));
+    EXPECT_NE(strstr(error_buf, "mask 300 is out of range"), nullptr)
+        << error_buf;
+    release_addr_pool_module(module, inst);
+}
+
+TEST_F(LibcWasiTest, addr_pool_rejects_masks_above_family_maximum)
+{
+    const char *addr_pool[] = { "192.168.0.0/33" };
+    const char *addr_pool6[] = { "::1/129" };
+    wasm_module_t module = nullptr;
+    wasm_module_inst_t inst = nullptr;
+    char error_buf[256] = { 0 };
+
+    EXPECT_FALSE(instantiate_with_addr_pool(
+        addr_pool, sizeof(addr_pool) / sizeof(addr_pool[0]), &module, &inst,
+        error_buf, sizeof(error_buf)));
+    EXPECT_NE(strstr(error_buf, "mask 33 is out of range"), nullptr)
+        << error_buf;
+    release_addr_pool_module(module, inst);
+
+    module = nullptr;
+    inst = nullptr;
+    memset(error_buf, 0, sizeof(error_buf));
+    EXPECT_FALSE(instantiate_with_addr_pool(
+        addr_pool6, sizeof(addr_pool6) / sizeof(addr_pool6[0]), &module, &inst,
+        error_buf, sizeof(error_buf)));
+    EXPECT_NE(strstr(error_buf, "mask 129 is out of range"), nullptr)
+        << error_buf;
+    release_addr_pool_module(module, inst);
+}
