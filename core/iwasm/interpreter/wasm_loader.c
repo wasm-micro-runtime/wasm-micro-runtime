@@ -2059,11 +2059,6 @@ resolve_array_type(const uint8 **p_buf, const uint8 *buf_end,
         return false;
     }
 
-    if (wasm_is_reftype_anyref(ref_type.ref_type)) {
-        LOG_ERROR("Not support using anyref in array element type");
-        return false;
-    }
-
     CHECK_BUF(p, p_end, 1);
     mutable = read_uint8(p);
     if (!check_mutability(mutable, error_buf, error_buf_size)) {
