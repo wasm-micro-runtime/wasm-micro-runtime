@@ -540,11 +540,11 @@ execute_func(WASMModuleInstanceCommon *module_inst, const char *name,
             {
                 /* it likes 0x123\0x234 or 123\234 */
                 /* retrieve first i64 */
-                *(uint64 *)(argv1 + p) = strtoull(argv[i], &endptr, 0);
+                PUT_I64_TO_ADDR(argv1 + p, strtoull(argv[i], &endptr, 0));
                 /* skip \ */
                 endptr++;
                 /* retrieve second i64 */
-                *(uint64 *)(argv1 + p + 2) = strtoull(endptr, &endptr, 0);
+                PUT_I64_TO_ADDR(argv1 + p + 2, strtoull(endptr, &endptr, 0));
                 p += 4;
                 break;
             }
