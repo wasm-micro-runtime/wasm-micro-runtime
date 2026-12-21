@@ -1262,6 +1262,18 @@ wasm_interp_call_func_native(WASMModuleInstance *module_inst,
         return;
     }
 
+    /* The interpreter copies at most two result cells. A native function
+       other than a wasm-c-api one returns at most one result. */
+    if (cur_func->ret_cell_num > 2
+        || (func_import->func_type->result_count > 1
+            && !func_import->call_conv_wasm_c_api)) {
+        snprintf(buf, sizeof(buf),
+                 "unsupported results of import function (%s, %s)",
+                 func_import->module_name, func_import->field_name);
+        wasm_set_exception(module_inst, buf);
+        return;
+    }
+
     if (func_import->call_conv_wasm_c_api) {
         ret = wasm_runtime_invoke_c_api_native(
             (WASMModuleInstanceCommon *)module_inst, native_func_pointer,
