@@ -1838,6 +1838,195 @@
         {
             "deprecated": false,
             "ids": [
+                980021
+            ],
+            "runtime": "iwasm-default-wasi-disabled",
+            "file": "v128_frame_slots.wasm",
+            "mode": "fast-interp",
+            "runs": [
+                {
+                    "options": "--heap-size=0 -f check-single-result",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "a single v128 block, branch or function result that has to move down to its result slot"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-multi-value",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "v128 values in multi-value function, block and branch results"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-block-params",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "v128 values as block, if and loop parameters"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-select",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "a typed select of v128 values"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-locals",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "a v128 local that is written while its previous value is on the stack"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-held-operands",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "operands that stay on the stack across a block with a branch out of an enclosing block"
+                    }
+                }
+            ]
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                980021
+            ],
+            "runtime": "iwasm-default-gc-enabled",
+            "file": "v128_frame_slots.wasm",
+            "mode": "fast-interp",
+            "runs": [
+                {
+                    "options": "--heap-size=0 -f check-single-result",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: a single v128 block, branch or function result that has to move down to its result slot"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-multi-value",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: v128 values in multi-value function, block and branch results"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-block-params",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: v128 values as block, if and loop parameters"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-select",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: a typed select of v128 values"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-locals",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: a v128 local that is written while its previous value is on the stack"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-held-operands",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "GC build: operands that stay on the stack across a block with a branch out of an enclosing block"
+                    }
+                }
+            ]
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                980021
+            ],
+            "compile_options": {
+                "compiler": "wamrc",
+                "only compile": false,
+                "in file": "v128_frame_slots.wasm",
+                "out file": "out.aot",
+                "options": "",
+                "expected return": {
+                    "ret code": 0,
+                    "stdout content": "Compile success",
+                    "description": "expected compile successfully"
+                }
+            },
+            "runtime": "iwasm-default-wasi-disabled",
+            "file": "out.aot",
+            "mode": "aot",
+            "runs": [
+                {
+                    "options": "--heap-size=0 -f check-single-result",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: a single v128 block, branch or function result that has to move down to its result slot"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-multi-value",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: v128 values in multi-value function, block and branch results"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-block-params",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: v128 values as block, if and loop parameters"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-select",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: a typed select of v128 values"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-locals",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: a v128 local that is written while its previous value is on the stack"
+                    }
+                },
+                {
+                    "options": "--heap-size=0 -f check-held-operands",
+                    "expected return": {
+                        "ret code": 0,
+                        "stdout content": "0x0:i32",
+                        "description": "AOT module: operands that stay on the stack across a block with a branch out of an enclosing block"
+                    }
+                }
+            ]
+        },
+        {
+            "deprecated": false,
+            "ids": [
                 980002
             ],
             "runtime": "iwasm-default-branch-hints-enabled",
