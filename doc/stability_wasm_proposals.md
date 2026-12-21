@@ -40,6 +40,7 @@ The _Spec Version_ column is the version of the [WebAssembly core specification]
 | Memory64                      | Yes        | 3.0          | `WAMR_BUILD_MEMORY64`            |
 | Multiple Memories[^4]         | Yes        | 3.0          | `WAMR_BUILD_MULTI_MEMORY`        |
 | Reference-Typed Strings       | No         | —            | `WAMR_BUILD_STRINGREF`           |
+| Relaxed SIMD[^6]              | Yes        | 3.0          | `WAMR_BUILD_RELAXED_SIMD`        |
 | Tail Call                     | Yes        | 3.0          | `WAMR_BUILD_TAIL_CALL`           |
 | Threads[^5]                   | Yes        | —            | `WAMR_BUILD_SHARED_MEMORY`       |
 | Typed Function References     | Yes        | 3.0          | `WAMR_BUILD_GC`                  |
@@ -54,16 +55,17 @@ The _Spec Version_ column is the version of the [WebAssembly core specification]
 
 [^5]: `WAMR_BUILD_LIB_PTHREAD` can also be used to enable
 
+[^6]: fast interpreter only
+
 ## Unimplemented Wasm Proposals
 
 | Proposal                                    | >= Phase 4 | Spec Version |
 | ------------------------------------------- | ---------- | ------------ |
 | Custom Annotation Syntax in the Text Format | Yes        | 3.0          |
-| Exception Handling[^6]                      | Yes        | 3.0          |
+| Exception Handling[^7]                      | Yes        | 3.0          |
 | JS String Builtins                          | Yes        | 3.0          |
-| Relaxed SIMD                                | Yes        | 3.0          |
 
-[^6]: [up-to-date version](https://github.com/WebAssembly/exception-handling/blob/main/proposals/exception-handling/Exceptions.md)
+[^7]: [up-to-date version](https://github.com/WebAssembly/exception-handling/blob/main/proposals/exception-handling/Exceptions.md)
 
 ## On-by-default WASI Proposals
 
