@@ -95,6 +95,14 @@ TEST_F(WasmGCTest, Test_nested_struct)
     ASSERT_FALSE(load_wasm_file("nested_array_elem_any.wasm"));
 }
 
+TEST_F(WasmGCTest, Test_reject_invalid_br_on_cast_castflags)
+{
+    ASSERT_FALSE(load_wasm_file("br_on_cast_invalid_castflags.wasm"));
+    EXPECT_NE(std::string(error_buf).find("invalid castflags"),
+              std::string::npos)
+        << error_buf;
+}
+
 TEST_F(WasmGCTest, Test_get_table_func_inst_funcref_table)
 {
     ASSERT_TRUE(load_wasm_file("table_funcref.wasm"));
