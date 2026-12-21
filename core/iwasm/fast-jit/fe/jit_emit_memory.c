@@ -971,8 +971,12 @@ jit_compile_op_atomic_rmw(JitCompContext *cc, uint8 atomic_op, uint8 op_type,
 
     if (is_logical_op
         && (!insn
-            || !jit_lock_reg_in_insn(cc, insn, is_i32 ? eax_hreg : rax_hreg)
-            || !jit_lock_reg_in_insn(cc, insn, is_i32 ? ebx_hreg : rbx_hreg))) {
+            /* eax and rax (ebx and rbx) are one register in two classes:
+               a value of the other class held there must be spilled too */
+            || !jit_lock_reg_in_insn(cc, insn, eax_hreg)
+            || !jit_lock_reg_in_insn(cc, insn, rax_hreg)
+            || !jit_lock_reg_in_insn(cc, insn, ebx_hreg)
+            || !jit_lock_reg_in_insn(cc, insn, rbx_hreg))) {
         jit_set_last_error(
             cc, "generate atomic logical insn or lock ra&rb hreg failed");
         goto fail;
@@ -1002,7 +1006,7 @@ jit_compile_op_atomic_cmpxchg(JitCompContext *cc, uint8 op_type, uint32 align,
      * value, and the read result will also be stored to al/ax/eax/rax */
     JitReg eax_hreg = jit_codegen_get_hreg_by_name("eax");
     JitReg rax_hreg = jit_codegen_get_hreg_by_name("rax");
-    JitInsn *insn = NULL;
+    JitInsn *insn = NULL, *mov;
 
     bh_assert(op_type == VALUE_TYPE_I32 || op_type == VALUE_TYPE_I64);
     if (is_i32) {
@@ -1025,7 +1029,7 @@ jit_compile_op_atomic_cmpxchg(JitCompContext *cc, uint8 op_type, uint32 align,
 
     memory_data = get_memory_data_reg(cc->jit_frame, 0);
 
-    GEN_INSN(MOV, is_i32 ? eax_hreg : rax_hreg, expect);
+    mov = GEN_INSN(MOV, is_i32 ? eax_hreg : rax_hreg, expect);
     switch (bytes) {
         case 1:
         {
@@ -1064,7 +1068,11 @@ jit_compile_op_atomic_cmpxchg(JitCompContext *cc, uint8 op_type, uint32 align,
         }
     }
 
-    if (!insn
+    /* eax and rax are one register in two classes: a value of the other
+       class held there must be spilled before the expected value lands */
+    if (!insn || !mov
+        || !jit_lock_reg_in_insn(cc, mov, is_i32 ? rax_hreg : eax_hreg)
+        || !jit_lock_reg_in_insn(cc, insn, is_i32 ? rax_hreg : eax_hreg)
         || !jit_lock_reg_in_insn(cc, insn, is_i32 ? eax_hreg : rax_hreg)) {
         jit_set_last_error(cc, "generate cmpxchg insn or lock ra hreg failed");
         goto fail;
