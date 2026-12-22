@@ -85,17 +85,48 @@ TEST_F(aot_llvm_test_suite, aot_functions)
                                         F32_TYPE, param_types, 0));
 
     /* Test function aot_get_native_symbol_index. */
-    AOTNativeSymbol elem_insert_1;
-    elem_insert_1.index = -1;
-    bh_list_insert(&comp_ctx->native_symbols, &elem_insert_1);
+    int32 idx1, idx2;
+    AOTNativeSymbol *sym;
 
-    AOTNativeSymbol elem_insert_2;
-    strcpy(elem_insert_2.symbol, "f64#_test");
-    elem_insert_2.index = -1;
-    bh_list_insert(&comp_ctx->native_symbols, &elem_insert_2);
     comp_ctx->pointer_size = sizeof(uint32);
     strcpy(comp_ctx->target_arch, "i386");
-    EXPECT_NE(-1, aot_get_native_symbol_index(comp_ctx, "f64#_test"));
+
+    idx1 = aot_get_native_symbol_index(comp_ctx, "f64#_test");
+    EXPECT_NE(-1, idx1);
+    /* Lookup of an existing symbol returns its original index. */
+    uint32 symbol_count = bh_list_length(&comp_ctx->native_symbols);
+    EXPECT_EQ(idx1, aot_get_native_symbol_index(comp_ctx, "f64#_test"));
+    EXPECT_EQ(symbol_count, bh_list_length(&comp_ctx->native_symbols));
+
+    idx2 = aot_get_native_symbol_index(comp_ctx, "f64#_test2");
+    EXPECT_NE(-1, idx2);
+    EXPECT_NE(idx1, idx2);
+
+    /* Find the newly inserted symbol in the symbol list. */
+    for (sym = (AOTNativeSymbol *)bh_list_first_elem(&comp_ctx->native_symbols);
+         sym; sym = (AOTNativeSymbol *)bh_list_elem_next(sym)) {
+        if (strcmp(sym->symbol, "f64#_test") == 0)
+            break;
+    }
+    ASSERT_NE(nullptr, sym);
+    EXPECT_EQ(idx1, sym->index);
+    /* f64 symbols are aligned to even indices on 32-bit targets. */
+    EXPECT_EQ(0, idx1 & 1);
+    EXPECT_EQ(0, idx2 & 1);
+
+    /* Insert enough symbols to force the native symbol map to grow. */
+    int32 first_idx = -1;
+    for (int i = 0; i < 300; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "sym#%d", i);
+        int32 idx = aot_get_native_symbol_index(comp_ctx, name);
+        ASSERT_NE(-1, idx);
+        if (i == 0)
+            first_idx = idx;
+    }
+    EXPECT_GT(comp_ctx->native_symbol_map_size, 32u);
+    EXPECT_EQ(first_idx, aot_get_native_symbol_index(comp_ctx, "sym#0"));
+    EXPECT_EQ(idx1, aot_get_native_symbol_index(comp_ctx, "f64#_test"));
 }
 
 TEST_F(aot_llvm_test_suite, wasm_type_to_llvm_type) {}
