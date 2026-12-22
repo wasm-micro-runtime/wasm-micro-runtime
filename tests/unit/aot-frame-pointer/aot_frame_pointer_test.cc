@@ -8,6 +8,10 @@
    chain when a trap is raised and reports the AOT frames through
    wasm_trap_trace(), without per-call shadow-frame instrumentation.
 
+   `wamrc --emit-pcmap=<file>` writes a sidecar that maps those native .text
+   offsets (WASMCApiFrame.module_offset) back to .wasm byte offsets, so the
+   tests check the reported frames against the exact trapping instructions.
+
    The fixtures are compiled from wasm-apps/*.wat by CMakeLists.txt. */
 
 #include "test_helper.h"
@@ -72,6 +76,57 @@ extract_trap(wasm_trap_t *trap)
     }
     wasm_frame_vec_delete(&trace);
     return result;
+}
+
+struct PcmapRecord {
+    uint32_t text_off;
+    uint32_t wasm_off;
+};
+
+/* Parses a .aot.pcmap file: a 12-byte header ("PCM1", version 1, count) and
+   `count` little-endian (text_off, wasm_off) pairs, strictly ascending in
+   text_off. */
+std::vector<PcmapRecord>
+parse_pcmap(const std::string &bytes)
+{
+    std::vector<PcmapRecord> records;
+    EXPECT_GE(bytes.size(), 12u);
+    if (bytes.size() < 12u) {
+        return records;
+    }
+    auto read_u32 = [&](size_t off) {
+        return (uint32_t)(uint8_t)bytes[off]
+               | ((uint32_t)(uint8_t)bytes[off + 1] << 8)
+               | ((uint32_t)(uint8_t)bytes[off + 2] << 16)
+               | ((uint32_t)(uint8_t)bytes[off + 3] << 24);
+    };
+    EXPECT_EQ("PCM1", bytes.substr(0, 4));
+    EXPECT_EQ(1u, read_u32(4));
+    const uint32_t count = read_u32(8);
+    EXPECT_EQ(12u + (size_t)count * 8u, bytes.size());
+    for (size_t off = 12; off + 8 <= bytes.size(); off += 8) {
+        const PcmapRecord record = { read_u32(off), read_u32(off + 4) };
+        if (!records.empty()) {
+            EXPECT_GT(record.text_off, records.back().text_off);
+        }
+        records.push_back(record);
+    }
+    return records;
+}
+
+/* The .wasm offset of the last record at or below `text_off`; 0 means
+   unknown. */
+uint32_t
+lookup_pcmap(const std::vector<PcmapRecord> &records, size_t text_off)
+{
+    uint32_t wasm_off = 0;
+    for (const PcmapRecord &record : records) {
+        if (record.text_off > text_off) {
+            break;
+        }
+        wasm_off = record.wasm_off;
+    }
+    return wasm_off;
 }
 
 std::vector<uint32_t>
@@ -159,6 +214,16 @@ class AotFramePointerTest : public testing::Test
     wasm_store_t *store = nullptr;
 };
 
+/* --emit-pcmap must not change the .aot output. */
+TEST_F(AotFramePointerTest, EmitPcmapDoesNotChangeAotFile)
+{
+    const std::string with_pcmap = read_fixture("unreachable_fp.aot");
+    const std::string without_pcmap =
+        read_fixture("unreachable_fp_nopcmap.aot");
+    ASSERT_FALSE(with_pcmap.empty());
+    EXPECT_EQ(with_pcmap, without_pcmap);
+}
+
 /* A module compiled without --emit-frame-pointer does not carry
    WASM_FEATURE_FRAME_POINTER, so the native walker must not run and no native
    .text offsets may be reported. */
@@ -182,11 +247,13 @@ TEST_F(AotFramePointerTest, NoFramePointerFeatureDoesNotWalkNativeFrames)
 
 TEST_F(AotFramePointerTest, UnreachableTrapHasNativeFrames)
 {
-    for (const char *name :
-         { "unreachable_fp.aot", "unreachable_fp_all.aot" }) {
+    for (const std::string name : { "unreachable_fp", "unreachable_fp_all" }) {
         SCOPED_TRACE(name);
-        const std::string aot = read_fixture(name);
+        const std::string aot = read_fixture(name + ".aot");
+        const std::vector<PcmapRecord> pcmap =
+            parse_pcmap(read_fixture(name + ".aot.pcmap"));
         ASSERT_FALSE(aot.empty());
+        ASSERT_FALSE(pcmap.empty());
         const wasm_extern_vec_t imports = WASM_EMPTY_VEC;
         const wasm_val_vec_t args = WASM_EMPTY_VEC;
 
@@ -194,24 +261,29 @@ TEST_F(AotFramePointerTest, UnreachableTrapHasNativeFrames)
 
         EXPECT_NE(std::string::npos, trap.message.find("unreachable"));
         /* `go` ends in a call to func 1, so LLVM may turn it into a sibling
-           tail jump that leaves only func 1 on the native stack. */
+           tail jump that leaves only func 1 on the native stack.  In
+           unreachable.wasm, func 1's `unreachable` is at byte 47 and func 0's
+           `call 1` at byte 37. */
         const std::vector<uint32_t> indices = func_indices(trap);
         if (indices.size() == 2) {
             EXPECT_EQ((std::vector<uint32_t>{ 1, 0 }), indices);
+            EXPECT_EQ(37u, lookup_pcmap(pcmap, trap.frames[1].module_offset));
         }
         else {
             EXPECT_EQ((std::vector<uint32_t>{ 1 }), indices);
         }
-        for (const FrameInfo &frame : trap.frames) {
-            EXPECT_GT(frame.module_offset, 0u);
-        }
+        ASSERT_FALSE(trap.frames.empty());
+        EXPECT_EQ(47u, lookup_pcmap(pcmap, trap.frames[0].module_offset));
     }
 }
 
 TEST_F(AotFramePointerTest, HostImportTrapHasAotCallerFrames)
 {
     const std::string aot = read_fixture("host_trap_fp.aot");
+    const std::vector<PcmapRecord> pcmap =
+        parse_pcmap(read_fixture("host_trap_fp.aot.pcmap"));
     ASSERT_FALSE(aot.empty());
+    ASSERT_FALSE(pcmap.empty());
 
     wasm_functype_t *type = wasm_functype_new_0_0();
     wasm_func_t *fail =
@@ -226,23 +298,27 @@ TEST_F(AotFramePointerTest, HostImportTrapHasAotCallerFrames)
 
     EXPECT_NE(std::string::npos, trap.message.find("host trap"));
     /* `go` (func 1) ends in a call to func 2, which may become a sibling
-       tail jump. */
+       tail jump.  In host_trap.wasm, func 2's `call 0` is at byte 51 and
+       func 1's `call 2` at byte 46. */
     const std::vector<uint32_t> indices = func_indices(trap);
     if (indices.size() == 2) {
         EXPECT_EQ((std::vector<uint32_t>{ 2, 1 }), indices);
+        EXPECT_EQ(46u, lookup_pcmap(pcmap, trap.frames[1].module_offset));
     }
     else {
         EXPECT_EQ((std::vector<uint32_t>{ 2 }), indices);
     }
-    for (const FrameInfo &frame : trap.frames) {
-        EXPECT_GT(frame.module_offset, 0u);
-    }
+    ASSERT_FALSE(trap.frames.empty());
+    EXPECT_EQ(51u, lookup_pcmap(pcmap, trap.frames[0].module_offset));
 }
 
 TEST_F(AotFramePointerTest, CallIndirectTrapWalksAcrossRuntimeHelper)
 {
     const std::string aot = read_fixture("indirect_trap_fp.aot");
+    const std::vector<PcmapRecord> pcmap =
+        parse_pcmap(read_fixture("indirect_trap_fp.aot.pcmap"));
     ASSERT_FALSE(aot.empty());
+    ASSERT_FALSE(pcmap.empty());
 
     wasm_functype_t *type = wasm_functype_new_0_1(wasm_valtype_new_i32());
     wasm_func_t *fail =
@@ -273,15 +349,19 @@ TEST_F(AotFramePointerTest, CallIndirectTrapWalksAcrossRuntimeHelper)
     ASSERT_EQ((std::vector<uint32_t>{ 2, 1 }), func_indices(trap_defined));
     EXPECT_GT(trap_defined.frames[0].module_offset, 0u);
     EXPECT_GT(trap_defined.frames[1].module_offset, 0u);
+    /* In indirect_trap.wasm, func 1's `call_indirect` is at byte 70 and
+       func 2's `unreachable` at byte 79. */
+    EXPECT_EQ(79u, lookup_pcmap(pcmap, trap_defined.frames[0].module_offset));
+    EXPECT_EQ(70u, lookup_pcmap(pcmap, trap_defined.frames[1].module_offset));
 
     EXPECT_NE(std::string::npos,
               trap_null.message.find("uninitialized element"));
     ASSERT_EQ((std::vector<uint32_t>{ 1 }), func_indices(trap_null));
-    EXPECT_GT(trap_null.frames[0].module_offset, 0u);
+    EXPECT_EQ(70u, lookup_pcmap(pcmap, trap_null.frames[0].module_offset));
 
     EXPECT_NE(std::string::npos, trap_oob.message.find("undefined element"));
     ASSERT_EQ((std::vector<uint32_t>{ 1 }), func_indices(trap_oob));
-    EXPECT_GT(trap_oob.frames[0].module_offset, 0u);
+    EXPECT_EQ(70u, lookup_pcmap(pcmap, trap_oob.frames[0].module_offset));
 }
 
 /* The native stack overflow trap is raised while the stack is inside the
@@ -289,7 +369,10 @@ TEST_F(AotFramePointerTest, CallIndirectTrapWalksAcrossRuntimeHelper)
 TEST_F(AotFramePointerTest, NativeStackOverflowHasFrames)
 {
     const std::string aot = read_fixture("deep_recurse_fp.aot");
+    const std::vector<PcmapRecord> pcmap =
+        parse_pcmap(read_fixture("deep_recurse_fp.aot.pcmap"));
     ASSERT_FALSE(aot.empty());
+    ASSERT_FALSE(pcmap.empty());
     const wasm_extern_vec_t imports = WASM_EMPTY_VEC;
     /* Deep enough to overflow any native stack on the first descent. */
     wasm_val_t arg[] = { WASM_I32_VAL(10000000) };
@@ -299,9 +382,39 @@ TEST_F(AotFramePointerTest, NativeStackOverflowHasFrames)
 
     EXPECT_NE(std::string::npos, trap.message.find("native stack overflow"));
     ASSERT_GE(trap.frames.size(), 10u);
-    for (const FrameInfo &frame : trap.frames) {
-        EXPECT_EQ(0u, frame.func_index);
-        EXPECT_GT(frame.module_offset, 0u);
+    for (size_t i = 0; i < trap.frames.size(); ++i) {
+        EXPECT_EQ(0u, trap.frames[i].func_index);
+        EXPECT_GT(trap.frames[i].module_offset, 0u);
+        if (i >= 1) {
+            /* Caller frames map to a recursive `call 0`; frame 0 may be in
+               the prologue, which maps to 0. */
+            EXPECT_GT(lookup_pcmap(pcmap, trap.frames[i].module_offset), 0u);
+        }
+    }
+}
+
+/* Both `unreachable` sites in multi_trap.wasm branch to one shared
+   got_exception: block, so the pcmap must report 0 (unknown) for it rather
+   than blame the first site when the second one trapped. */
+TEST_F(AotFramePointerTest, SharedExceptionBlockMapsToUnknown)
+{
+    const std::string aot = read_fixture("multi_trap_fp.aot");
+    const std::vector<PcmapRecord> pcmap =
+        parse_pcmap(read_fixture("multi_trap_fp.aot.pcmap"));
+    ASSERT_FALSE(aot.empty());
+    ASSERT_FALSE(pcmap.empty());
+    const wasm_extern_vec_t imports = WASM_EMPTY_VEC;
+
+    for (int32_t selector : { 0, 1 }) {
+        SCOPED_TRACE(selector);
+        wasm_val_t arg[] = { WASM_I32_VAL(selector) };
+        const wasm_val_vec_t args = WASM_ARRAY_VEC(arg);
+
+        const TrapResult trap = call_expect_trap(aot, &imports, &args);
+
+        EXPECT_NE(std::string::npos, trap.message.find("unreachable"));
+        ASSERT_EQ((std::vector<uint32_t>{ 0 }), func_indices(trap));
+        EXPECT_EQ(0u, lookup_pcmap(pcmap, trap.frames[0].module_offset));
     }
 }
 
