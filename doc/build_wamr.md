@@ -381,7 +381,7 @@ SIMD is supported in AOT, LLVM JIT, and fast-interpreter modes. In fast-interpre
 
 ### **SIMDe library for SIMD in fast interpreter**
 
-The SIMDe library is pulled in automatically when both `WAMR_BUILD_SIMD` and `WAMR_BUILD_FAST_INTERP` are enabled (except on Windows, where SIMDe is not supported). `WAMR_BUILD_SIMDE`/`WAMR_BUILD_LIB_SIMDE` are not user switches and do not need to be set.
+The SIMDe library is pulled in automatically when both `WAMR_BUILD_SIMD` and `WAMR_BUILD_FAST_INTERP` are enabled. `WAMR_BUILD_SIMDE`/`WAMR_BUILD_LIB_SIMDE` are not user switches and do not need to be set.
 
 ### **Exception Handling**
 
@@ -859,11 +859,11 @@ To enable the interpreter, disable AOT and WASI, and target X86_32, run:
 cmake .. -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_LIBC_WASI=0 -DWAMR_BUILD_TARGET=X86_32
 ```
 
-When enabling SIMD for fast interpreter mode, turn on both SIMD and the SIMDe library:
+To enable SIMD in the fast interpreter, set `WAMR_BUILD_SIMD=1`.
 
 ```Bash
 
-cmake .. -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1 -DWAMR_BUILD_SIMD=1 -DWAMR_BUILD_LIB_SIMDE=1
+cmake .. -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1 -DWAMR_BUILD_SIMD=1
 ```
 
 For Valgrind, start with these and add more as needed:
