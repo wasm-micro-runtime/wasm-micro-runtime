@@ -58,6 +58,37 @@
 #define STDIN_FILENO 0
 #endif
 
+#if defined(__QNX__)
+/*
+ * QNX reports ENOTDIR when linkat() or symlinkat() is asked to create
+ * "name/" and "name" does not exist. Linux and the other POSIX hosts report
+ * ENOENT, which is what WASI programs (and the WASI test suite) expect.
+ */
+static int
+qnx_trailing_slash_errno(int handle, const char *path, int err)
+{
+    char buf[PATH_MAX];
+    struct stat st;
+    size_t len = strlen(path);
+
+    if (err != ENOTDIR || len == 0 || path[len - 1] != '/'
+        || len >= sizeof(buf))
+        return err;
+
+    memcpy(buf, path, len);
+    while (len > 0 && buf[len - 1] == '/')
+        len--;
+    if (len == 0)
+        return err;
+    buf[len] = '\0';
+
+    if (fstatat(handle, buf, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT)
+        return ENOENT;
+
+    return err;
+}
+#endif
+
 #ifndef STDOUT_FILENO
 #define STDOUT_FILENO 1
 #endif
@@ -696,6 +727,12 @@ os_linkat(os_file_handle from_handle, const char *from_path,
         from_handle, from_path, to_handle, to_path,
         (lookup_flags & __WASI_LOOKUP_SYMLINK_FOLLOW) ? AT_SYMLINK_FOLLOW : 0);
 
+#if defined(__QNX__)
+    if (ret < 0)
+        return convert_errno(
+            qnx_trailing_slash_errno(to_handle, to_path, errno));
+#endif
+
     if (ret < 0)
         return convert_errno(errno);
 
@@ -706,6 +743,11 @@ __wasi_errno_t
 os_symlinkat(const char *old_path, os_file_handle handle, const char *new_path)
 {
     int ret = symlinkat(old_path, handle, new_path);
+
+#if defined(__QNX__)
+    if (ret < 0)
+        return convert_errno(qnx_trailing_slash_errno(handle, new_path, errno));
+#endif
 
     if (ret < 0)
         return convert_errno(errno);
