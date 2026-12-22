@@ -623,6 +623,38 @@ jobs:
           ./test_wamr.sh ${{ env.X86_32_TARGET_TEST_OPTIONS }} ${{ matrix.test_option }} -t ${{ matrix.running_mode }}
         working-directory: ./tests/wamr-test-suites
 
+  test_riscv64:
+    name: riscv64 (${{ matrix.running_mode }})
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        running_mode: [classic-interp, fast-interp]
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PR_REF }}
+
+      - name: install riscv64 cross toolchain and qemu-user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-riscv64-linux-gnu \
+            g++-riscv64-linux-gnu \
+            qemu-user-binfmt
+
+      - name: run spec tests
+        timeout-minutes: 30
+        env:
+          CC: riscv64-linux-gnu-gcc
+          CXX: riscv64-linux-gnu-g++
+          QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
+          EXTRA_COMPILE_FLAGS: -DWAMR_DISABLE_HW_BOUND_CHECK=1
+        run: ./test_wamr.sh -m riscv64 ${{ env.DEFAULT_TEST_OPTIONS }} -t ${{ matrix.running_mode }}
+        working-directory: ./tests/wamr-test-suites
+
   # Single stable check for branch protection. Set THIS as the required status
   # check, never an individual job: matrix job names are built from the matrix
   # dimensions, so every matrix refactor renames all of them and silently
@@ -656,6 +688,7 @@ jobs:
         build_samples_wasm_c_api,
         build_samples_others,
         test,
+        test_riscv64,
       ]
     runs-on: ubuntu-22.04
     steps:
