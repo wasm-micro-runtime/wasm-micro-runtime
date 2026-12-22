@@ -1,7 +1,7 @@
 # Copyright (C) 2019 Intel Corporation.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-wamr_unit_test_suite_run_modes(gc MODES classic-interp)
+wamr_unit_test_suite_run_modes(gc MODES classic-interp fast-interp)
 if(NOT WAMR_UNIT_TEST_SUITE_ENABLED)
   return()
 endif()
@@ -28,6 +28,7 @@ target_link_libraries(gc_test gtest_main)
 # the .wasm files cannot be regenerated during the build and are copied as-is.
 wamr_unit_test_copy_wasm_files(gc_test
   FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/array_get_i64.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/func1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/func2.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/global1.wasm

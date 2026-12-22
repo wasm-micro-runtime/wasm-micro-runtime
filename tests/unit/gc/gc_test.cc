@@ -131,3 +131,29 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
 }
+
+TEST_F(WasmGCTest, Test_array_get_i64_multi_value_return)
+{
+    /* array.get on an i64 array element returned through a multi-value
+       return that also carries a constant must keep all 64 bits */
+    ASSERT_TRUE(load_wasm_file("array_get_i64.wasm"));
+    module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                           sizeof(error_buf));
+    ASSERT_NE(module_inst, nullptr) << error_buf;
+
+    exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(exec_env, nullptr);
+    func_inst = wasm_runtime_lookup_function(module_inst, "array_get_i64");
+    ASSERT_NE(func_inst, nullptr);
+
+    uint32 results[4] = { 0 };
+    ASSERT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, results));
+
+    uint64 elem = (uint64)results[0] | ((uint64)results[1] << 32);
+    uint64 second = (uint64)results[2] | ((uint64)results[3] << 32);
+    EXPECT_EQ(elem, 0x123456789abcdef0ULL);
+    EXPECT_EQ(second, 0ULL);
+
+    wasm_runtime_destroy_exec_env(exec_env);
+    wasm_runtime_deinstantiate(module_inst);
+}
