@@ -1295,7 +1295,7 @@ commit_params_to_frame_of_import_func(AOTCompContext *comp_ctx,
 {
     uint32 i, n;
 
-    if (!comp_ctx->call_stack_features.values) {
+    if (!comp_ctx->enable_gc || !comp_ctx->call_stack_features.values) {
         return true;
     }
 
