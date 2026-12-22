@@ -3299,16 +3299,33 @@ wasm_set_exception_local(WASMModuleInstance *module_inst, const char *exception)
     }
     else {
         module_inst->cur_exception[0] = '\0';
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+        if (module_inst->module_type == Wasm_Module_AoT) {
+            aot_clear_call_stack_frames_locked(
+                (AOTModuleInstance *)module_inst);
+        }
+#endif
     }
     exception_unlock(module_inst);
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 wasm_set_exception(WASMModuleInstance *module_inst, const char *exception)
 {
 #if WASM_ENABLE_THREAD_MGR != 0
     WASMExecEnv *exec_env =
         wasm_clusters_search_exec_env((WASMModuleInstanceCommon *)module_inst);
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+    if (exception && module_inst && module_inst->module_type == Wasm_Module_AoT) {
+        WASMExecEnv *cap_env = exec_env ? exec_env : module_inst->cur_exec_env;
+        if (cap_env) {
+            aot_capture_native_call_stack(cap_env, __builtin_frame_address(0));
+        }
+    }
+#endif
     if (exec_env) {
         wasm_cluster_set_exception(exec_env, exception);
     }
@@ -3316,6 +3333,13 @@ wasm_set_exception(WASMModuleInstance *module_inst, const char *exception)
         wasm_set_exception_local(module_inst, exception);
     }
 #else
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+    if (exception && module_inst && module_inst->module_type == Wasm_Module_AoT
+        && module_inst->cur_exec_env) {
+        aot_capture_native_call_stack(module_inst->cur_exec_env,
+                                      __builtin_frame_address(0));
+    }
+#endif
     wasm_set_exception_local(module_inst, exception);
 #endif
 }
@@ -3361,6 +3385,9 @@ static const char *exception_msgs[] = {
 };
 /* clang-format on */
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 wasm_set_exception_with_id(WASMModuleInstance *module_inst, uint32 id)
 {
@@ -3401,6 +3428,9 @@ wasm_copy_exception(WASMModuleInstance *module_inst, char *exception_buf)
     return has_exception;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 wasm_runtime_set_exception(WASMModuleInstanceCommon *module_inst_comm,
                            const char *exception)
@@ -4987,6 +5017,9 @@ wasm_runtime_unregister_natives(const char *module_name,
     return wasm_native_unregister_natives(module_name, native_symbols);
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_invoke_native_raw(WASMExecEnv *exec_env, void *func_ptr,
                                const WASMFuncType *func_type,
@@ -5275,6 +5308,9 @@ static volatile VoidFuncPtr invokeNative_Void =
 #define MAX_REG_FLOATS 8
 #endif
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_invoke_native(WASMExecEnv *exec_env, void *func_ptr,
                            const WASMFuncType *func_type, const char *signature,
@@ -5839,6 +5875,9 @@ word_copy(uint32 *dest, uint32 *src, unsigned num)
         *dest++ = *src++;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_invoke_native(WASMExecEnv *exec_env, void *func_ptr,
                            const WASMFuncType *func_type, const char *signature,
@@ -6146,6 +6185,9 @@ static V128FuncPtr invokeNative_V128 = (V128FuncPtr)(uintptr_t)invokeNative;
  */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((no_sanitize_address))
+#endif
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
 #endif
 bool
 wasm_runtime_invoke_native(WASMExecEnv *exec_env, void *func_ptr,
@@ -7479,6 +7521,9 @@ results_to_argv(WASMModuleInstanceCommon *module_inst, uint32 *out_argv,
     return true;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_invoke_c_api_native(WASMModuleInstanceCommon *module_inst,
                                  void *func_ptr, WASMFuncType *func_type,
@@ -7566,6 +7611,9 @@ fail:
     return ret;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_quick_invoke_c_api_native(WASMModuleInstanceCommon *inst_comm,
                                        CApiFuncImport *c_api_import,
@@ -8131,6 +8179,9 @@ wasm_runtime_get_module_name(wasm_module_t module)
  * - update native_stack_top_min.
  */
 NO_SANITIZE_ADDRESS
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_detect_native_stack_overflow(WASMExecEnv *exec_env)
 {
@@ -8154,6 +8205,9 @@ wasm_runtime_detect_native_stack_overflow(WASMExecEnv *exec_env)
 }
 
 NO_SANITIZE_ADDRESS
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_detect_native_stack_overflow_size(WASMExecEnv *exec_env,
                                                uint32 requested_size)

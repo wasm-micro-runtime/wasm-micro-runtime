@@ -115,10 +115,18 @@ aot_emit_exception(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
         /* Call the aot_set_exception_with_id() function */
         param_values[0] = func_ctx->aot_inst;
         param_values[1] = func_ctx->exception_id_phi;
-        if (!LLVMBuildCall2(comp_ctx->builder, func_type, func, param_values, 2,
-                            "")) {
-            aot_set_last_error("llvm build call failed.");
-            return false;
+        {
+            LLVMValueRef exce_call = LLVMBuildCall2(
+                comp_ctx->builder, func_type, func, param_values, 2, "");
+            if (!exce_call) {
+                aot_set_last_error("llvm build call failed.");
+                return false;
+            }
+            if (comp_ctx->emit_frame_pointer) {
+                /* Prevent sibling tail-call elimination so the trapping AOT
+                   frame stays on the native FP chain during trap capture. */
+                LLVMSetTailCallKind(exce_call, LLVMTailCallKindNoTail);
+            }
         }
 
         /* Create return IR */

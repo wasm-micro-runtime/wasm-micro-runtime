@@ -497,7 +497,7 @@ typedef struct AOTCompContext {
     /* Whether optimize the JITed code */
     bool optimize;
 
-    bool emit_frame_pointer;
+    uint8 emit_frame_pointer;
 
     /* Enable GC */
     bool enable_gc;

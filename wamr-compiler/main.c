@@ -174,6 +174,9 @@ print_help()
     printf("  --enable-lime1            Enable Lime1\n");
     printf("  --disable-aux-stack-check Disable auxiliary stack overflow/underflow check\n");
     printf("  --enable-dump-call-stack  Enable stack trace feature\n");
+    printf("  --emit-frame-pointer[=all|non-leaf]\n");
+    printf("                            Emit native frame pointers for trap-time call-stack unwinding\n");
+    printf("                            (synchronous traps; use --bounds-checks=1 for OOB traps)\n");
     printf("  --call-stack-features=<features>\n");
     printf("                            A comma-separated list of features when generating call stacks.\n");
     printf("                            By default, all features are enabled. To disable all features,\n");
@@ -659,6 +662,18 @@ main(int argc, char *argv[])
 #endif
         else if (!strcmp(argv[0], "--invoke-c-api-import")) {
             option.quick_invoke_c_api_import = true;
+        }
+        else if (!strcmp(argv[0], "--emit-frame-pointer")
+                 || !strcmp(argv[0], "--emit-frame-pointer=all")) {
+            option.emit_frame_pointer = AOT_FRAME_POINTER_ALL;
+        }
+        else if (!strcmp(argv[0], "--emit-frame-pointer=non-leaf")) {
+            option.emit_frame_pointer = AOT_FRAME_POINTER_NON_LEAF;
+        }
+        else if (!strncmp(argv[0], "--emit-frame-pointer=", 21)) {
+            printf("Invalid --emit-frame-pointer value: %s (expected all or non-leaf)\n",
+                   argv[0] + 21);
+            goto fail0;
         }
 #if WASM_ENABLE_LINUX_PERF != 0
         else if (!strcmp(argv[0], "--enable-linux-perf")) {

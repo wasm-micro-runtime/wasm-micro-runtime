@@ -719,10 +719,13 @@ aot_add_llvm_func(AOTCompContext *comp_ctx, LLVMModuleRef module,
                                 attr_no_jump_tables);
     }
 
-    /* spread fp.all to every function */
+    /* spread frame-pointer attribute to every function */
     if (comp_ctx->emit_frame_pointer) {
         const char *key = "frame-pointer";
-        const char *val = "all";
+        const char *val =
+            (comp_ctx->emit_frame_pointer == AOT_FRAME_POINTER_NON_LEAF)
+                ? "non-leaf"
+                : "all";
         LLVMAttributeRef no_omit_fp = LLVMCreateStringAttribute(
             comp_ctx->context, key, (unsigned)strlen(key), val,
             (unsigned)strlen(val));
@@ -731,6 +734,10 @@ aot_add_llvm_func(AOTCompContext *comp_ctx, LLVMModuleRef module,
             goto fail;
         }
         LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, no_omit_fp);
+        if (need_precheck && precheck_func) {
+            LLVMAddAttributeAtIndex(precheck_func, LLVMAttributeFunctionIndex,
+                                    no_omit_fp);
+        }
     }
 
     if (need_precheck) {
@@ -2702,18 +2709,24 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
     LLVMSetIsNewDbgInfoFormat(comp_ctx->module, true);
 #endif
 
+    comp_ctx->emit_frame_pointer = option->emit_frame_pointer;
 #if WASM_ENABLE_LINUX_PERF != 0
-    if (wasm_runtime_get_linux_perf()) {
-        /* FramePointerKind.All */
-        LLVMMetadataRef val =
-            LLVMValueAsMetadata(LLVMConstInt(LLVMInt32Type(), 2, false));
+    if (wasm_runtime_get_linux_perf() && !comp_ctx->emit_frame_pointer) {
+        comp_ctx->emit_frame_pointer = AOT_FRAME_POINTER_ALL;
+    }
+#endif
+    if (comp_ctx->emit_frame_pointer) {
+        /* FramePointerKind: 1 = NonLeaf, 2 = All */
+        unsigned fp_kind =
+            (comp_ctx->emit_frame_pointer == AOT_FRAME_POINTER_NON_LEAF) ? 1
+                                                                         : 2;
+        LLVMMetadataRef val = LLVMValueAsMetadata(
+            LLVMConstInt(LLVMInt32TypeInContext(comp_ctx->context), fp_kind,
+                         false));
         const char *key = "frame-pointer";
         LLVMAddModuleFlag(comp_ctx->module, LLVMModuleFlagBehaviorWarning, key,
                           strlen(key), val);
-
-        comp_ctx->emit_frame_pointer = true;
     }
-#endif
 
     if (BH_LIST_ERROR == bh_list_init(&comp_ctx->native_symbols)) {
         goto fail;
