@@ -296,6 +296,12 @@ os_icache_flush(void *start, size_t len)
 {
 #if defined(__APPLE__) || defined(__MACH__)
     sys_icache_invalidate(start, len);
+#elif defined(__GNUC__) || defined(__clang__)
+    /* Needed where instruction fetch is not coherent with data writes (e.g.
+       ARM, AArch64); the builtin emits nothing on x86. */
+    if (start != NULL && len > 0 && len <= UINTPTR_MAX - (uintptr_t)start) {
+        __builtin___clear_cache((char *)start, (char *)start + len);
+    }
 #else
     (void)start;
     (void)len;
