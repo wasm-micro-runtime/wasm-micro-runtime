@@ -1194,7 +1194,7 @@ function trigger()
         return $?
     fi
 
-    local EXTRA_COMPILE_FLAGS=""
+    local EXTRA_COMPILE_FLAGS="${EXTRA_COMPILE_FLAGS:-}"
     # for spec test
     EXTRA_COMPILE_FLAGS+=" -DWAMR_BUILD_SPEC_TEST=1"
     EXTRA_COMPILE_FLAGS+=" -DCOLLECT_CODE_COVERAGE=${COLLECT_CODE_COVERAGE}"
