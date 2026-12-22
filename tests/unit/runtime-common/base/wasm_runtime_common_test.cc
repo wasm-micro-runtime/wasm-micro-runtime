@@ -133,6 +133,64 @@ TEST_F(wasm_runtime_common_test_suite, wasm_runtime_is_xip_file)
     EXPECT_NE(aot_file_buf, nullptr);
     EXPECT_EQ(false, wasm_runtime_is_xip_file(aot_file_buf, aot_file_size));
 }
+
+/* Return the offset of the literal size field of the text section in an
+   AOT file, or 0 if there is no text section. Reads are 4-byte aligned like
+   the AOT loader's read_uint32(). */
+static uint32
+find_aot_text_literal_size_offset(const uint8 *buf, uint32 size,
+                                  uint32 *p_section_size)
+{
+    uint32 offset = 8; /* magic + version */
+    uint32 section_type, section_size;
+
+    while (offset + 8 <= size) {
+        offset = (offset + 3) & ~3u;
+        memcpy(&section_type, buf + offset, sizeof(uint32));
+        memcpy(&section_size, buf + offset + 4, sizeof(uint32));
+        offset += 8;
+        if (section_size > size - offset) {
+            return 0;
+        }
+        if (section_type == AOT_SECTION_TYPE_TEXT) {
+            *p_section_size = section_size;
+            return offset;
+        }
+        offset += section_size;
+    }
+    return 0;
+}
+
+TEST_F(wasm_runtime_common_test_suite, aot_text_literal_size_out_of_bounds)
+{
+    unsigned int aot_file_size = 0;
+    uint8 *aot_file_buf =
+        (uint8 *)bh_read_file_to_buffer(AOT_FILE_1, &aot_file_size);
+    ASSERT_NE(nullptr, aot_file_buf);
+
+    uint32 text_size = 0;
+    uint32 literal_size_offset = find_aot_text_literal_size_offset(
+        aot_file_buf, aot_file_size, &text_size);
+    ASSERT_NE(0u, literal_size_offset);
+    ASSERT_GT(text_size, sizeof(uint32));
+
+    /* A literal size far larger than the text section (the loader maps the
+       section plus a small PLT table) must be rejected. */
+    uint32 bad_literal_size = text_size + 0x10000000;
+    memcpy(aot_file_buf + literal_size_offset, &bad_literal_size,
+           sizeof(uint32));
+
+    char error_buf[128] = { 0 };
+    wasm_module_t module = wasm_runtime_load(aot_file_buf, aot_file_size,
+                                             error_buf, sizeof(error_buf));
+    EXPECT_EQ(nullptr, module);
+    EXPECT_NE(nullptr, strstr(error_buf, "unexpected end")) << error_buf;
+
+    if (module) {
+        wasm_runtime_unload(module);
+    }
+    wasm_runtime_free(aot_file_buf);
+}
 #endif
 
 TEST_F(wasm_runtime_common_test_suite, get_package_type)
