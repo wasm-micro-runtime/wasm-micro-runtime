@@ -87,6 +87,15 @@ wasm_exec_env_create_internal(struct WASMModuleInstanceCommon *module_inst,
 
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
     exec_env->instructions_to_execute = -1;
+    exec_env->metering_suspend_frame = NULL;
+    exec_env->metering_suspend_base_frame = NULL;
+    exec_env->metering_suspend_function = NULL;
+    exec_env->metering_suspend_module_inst = NULL;
+    exec_env->metering_suspend_next = NULL;
+    exec_env->metering_host_call = false;
+    exec_env->metering_limit_changed = false;
+    exec_env->metering_resuming = false;
+    exec_env->metering_can_suspend = false;
 #endif
 
     return exec_env;
@@ -117,6 +126,10 @@ fail1:
 void
 wasm_exec_env_destroy_internal(WASMExecEnv *exec_env)
 {
+#if WASM_ENABLE_INTERP != 0 && WASM_ENABLE_INSTRUCTION_METERING != 0
+    /* The module instance mustn't refer to the exec env any more */
+    wasm_drop_suspended_call(exec_env);
+#endif
 #ifdef OS_ENABLE_HW_BOUND_CHECK
     os_munmap(exec_env->exce_check_guard_page, os_getpagesize());
 #endif

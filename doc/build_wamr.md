@@ -766,6 +766,27 @@ cmake .. -DWAMR_BUILD_WASM_SPEC2=1 -DWAMR_BUILD_FAST_INTERP=0 -DWAMR_BUILD_AOT=0
 
 > [!NOTE]
 > This limits the number of instructions a wasm module instance can run. Call `wasm_runtime_set_instruction_count_limit(...)` before `wasm_runtime_call_*(...)` to enforce the cap.
+>
+> When the cap is reached, the call fails with the exception `instruction limit exceeded`. It can then be resumed from the instruction it stopped at: check `wasm_runtime_can_resume_wasm(...)`, set a new cap if needed, and call `wasm_runtime_resume_wasm(...)`, as many times as the cap is reached. This allows running a wasm function by slices, e.g. to schedule several instances in a single thread:
+>
+> ```c
+> wasm_runtime_set_instruction_count_limit(exec_env, 10000);
+> bool ok = wasm_runtime_call_wasm(exec_env, func, argc, argv);
+> while (!ok && wasm_runtime_can_resume_wasm(exec_env)) {
+>     /* the cap was reached, do something else, then continue the call */
+>     ok = wasm_runtime_resume_wasm(exec_env, argc, argv);
+> }
+> ```
+>
+> A native import may set the cap of the execution environment which calls it. The new cap replaces the budget left of the running call, and stays the cap of the later calls and resumes. With 0, the call stops before the next wasm instruction, so an import which has nothing to return yet can suspend its caller without keeping a native stack. The host must then set another cap before it resumes the call. The import isn't called again.
+>
+> - A native import which also calls wasm must set the cap after that call returned: the nested call runs with the cap, so with 0 it fails at once and its exception ends the caller, and if the nested call itself calls a native import, the caller doesn't see a cap which was set before.
+> - A cap which a native import sets in a function of another module instance, imported with multi-module, only applies to that function. With 0, the call isn't suspended, it ends.
+> - The cap isn't accessed atomically: while a call runs in the execution environment, only the thread which runs it, e.g. in a native import, may set it.
+>
+> The call can't be resumed any more once another function is called with the same execution environment, once the execution environment is destroyed or the module instance is deinstantiated, which can be done in any order, or once resuming it failed for another reason than the cap. It can only be resumed while its own module instance is set to the execution environment. A call made from a native function, itself called by wasm code, or which reached the cap in a function of another module instance, can't be resumed either: it is terminated when the cap is reached. With threads, the exception is spread to the other threads of the module instance like any other one, so the calls they run are terminated too.
+>
+> While a call is suspended, `wasm_runtime_module_malloc(...)` fails and `wasm_runtime_module_free(...)` does nothing if the module exports its own `malloc` and `free` functions, as the call may be suspended inside them. The host managed heap can still be used.
 
 > [!WARNING]
 > This is only supported by the interpreter (classic and fast interpreter).

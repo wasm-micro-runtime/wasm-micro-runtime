@@ -6,12 +6,22 @@ if(NOT WAMR_UNIT_TEST_SUITE_ENABLED)
   return()
 endif()
 
+# Added before the options of this directory, which has its own ones
+add_subdirectory (gc)
+
 set (WAMR_BUILD_INSTRUCTION_METERING 1)
+# A call suspended in a function of another module instance is covered
+set (WAMR_BUILD_MULTI_MODULE 1)
+# A native import reached by return_call can stop the call
+set (WAMR_BUILD_TAIL_CALL 1)
+# The externref results of a resumed call are converted
+set (WAMR_BUILD_REF_TYPES 1)
 
 include (../unit_common.cmake)
 
 set (unit_test_sources
   ${CMAKE_CURRENT_SOURCE_DIR}/instruction_metering_test.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/instruction_metering_resume_test.cc
   ${WAMR_RUNTIME_LIB_SOURCE}
 )
 
