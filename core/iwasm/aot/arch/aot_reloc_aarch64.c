@@ -81,8 +81,8 @@ get_current_target(char *target_buf, uint32 target_buf_size)
 static uint32
 get_plt_item_size(void)
 {
-    /* 6*4 bytes instructions and 8 bytes symbol address */
-    return 32;
+    /* 2*4 bytes instructions and 8 bytes symbol address */
+    return 16;
 }
 
 void
@@ -91,16 +91,13 @@ init_plt_table(uint8 *plt)
     uint32 i, num = sizeof(target_sym_map) / sizeof(SymbolMap);
     for (i = 0; i < num; i++) {
         uint32 *p = (uint32 *)plt;
-        *p++ = 0xf81f0ffe; /* str  x30, [sp, #-16]! */
-        *p++ = 0x100000be; /* adr  x30, #20; symbol addr is PC + 5 instructions
-                              below */
-        *p++ = 0xf94003de; /* ldr  x30, [x30]   */
-        *p++ = 0xd63f03c0; /* blr  x30          */
-        *p++ = 0xf84107fe; /* ldr  x30, [sp], #16  */
-        *p++ = 0xd61f03c0; /* br   x30          */
+        uint64 sym_addr = (uint64)(uintptr_t)target_sym_map[i].symbol_addr;
+        /* AAPCS64 IP0 (x16) tail-jump veneer: preserves caller x30 and sp so
+           native FP unwinding sees the trapping AOT return address directly. */
+        *p++ = 0x58000050; /* ldr  x16, #8 */
+        *p++ = 0xd61f0200; /* br   x16     */
         /* symbol addr */
-        *(uint64 *)p = (uint64)(uintptr_t)target_sym_map[i].symbol_addr;
-        p += 2;
+        bh_memcpy_s(p, sizeof(uint64), &sym_addr, sizeof(uint64));
         plt += get_plt_item_size();
     }
 }
