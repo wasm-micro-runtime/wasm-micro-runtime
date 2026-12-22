@@ -4359,6 +4359,552 @@ aot_obj_data_destroy(AOTObjectData *obj_data)
     wasm_runtime_free(obj_data);
 }
 
+typedef struct PcmapEntry {
+    uint32 text_off;
+    uint32 wasm_off;
+    uint32 seq;
+} PcmapEntry;
+
+typedef struct DebugLineReloc {
+    uint64 offset;
+    uint64 target_base;
+} DebugLineReloc;
+
+static int
+pcmap_entry_cmp(const void *a, const void *b)
+{
+    const PcmapEntry *pa = (const PcmapEntry *)a;
+    const PcmapEntry *pb = (const PcmapEntry *)b;
+    if (pa->text_off < pb->text_off)
+        return -1;
+    if (pa->text_off > pb->text_off)
+        return 1;
+    if (pa->seq < pb->seq)
+        return -1;
+    if (pa->seq > pb->seq)
+        return 1;
+    return 0;
+}
+
+static bool
+pcmap_read_uleb128(const uint8 **p, const uint8 *end, uint64 *out)
+{
+    uint64 val = 0;
+    unsigned shift = 0;
+    while (*p < end) {
+        uint8 b = *(*p)++;
+        if (shift < 64) {
+            val |= (uint64)(b & 0x7fu) << shift;
+        }
+        if ((b & 0x80u) == 0) {
+            *out = val;
+            return true;
+        }
+        shift += 7;
+        if (shift >= 70)
+            return false;
+    }
+    return false;
+}
+
+static bool
+pcmap_read_sleb128(const uint8 **p, const uint8 *end, int64 *out)
+{
+    int64 val = 0;
+    unsigned shift = 0;
+    uint8 b = 0;
+    while (*p < end) {
+        b = *(*p)++;
+        if (shift < 64) {
+            val |= (int64)((uint64)(b & 0x7fu) << shift);
+        }
+        shift += 7;
+        if ((b & 0x80u) == 0) {
+            if (shift < 64 && (b & 0x40u)) {
+                val |= -(int64)((uint64)1 << shift);
+            }
+            *out = val;
+            return true;
+        }
+        if (shift >= 70)
+            return false;
+    }
+    return false;
+}
+
+static uint16
+pcmap_read_u16(const uint8 *p, bool is_le)
+{
+    if (is_le) {
+        return (uint16)p[0] | ((uint16)p[1] << 8);
+    }
+    return ((uint16)p[0] << 8) | (uint16)p[1];
+}
+
+static uint32
+pcmap_read_u32(const uint8 *p, bool is_le)
+{
+    if (is_le) {
+        return (uint32)p[0] | ((uint32)p[1] << 8) | ((uint32)p[2] << 16)
+               | ((uint32)p[3] << 24);
+    }
+    return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8)
+           | (uint32)p[3];
+}
+
+static uint64
+pcmap_read_u64(const uint8 *p, bool is_le)
+{
+    if (is_le) {
+        return (uint64)pcmap_read_u32(p, true)
+               | ((uint64)pcmap_read_u32(p + 4, true) << 32);
+    }
+    return ((uint64)pcmap_read_u32(p, false) << 32)
+           | (uint64)pcmap_read_u32(p + 4, false);
+}
+
+static bool
+pcmap_append(PcmapEntry **entries, uint32 *count, uint32 *cap, uint64 addr,
+             int64 line, uint32 *seq)
+{
+    uint32 text_off = (addr <= UINT32_MAX) ? (uint32)addr : UINT32_MAX;
+    uint32 wasm_off = (line > 0 && line <= UINT32_MAX) ? (uint32)line : 0;
+    if (*count >= *cap) {
+        uint32 new_cap;
+        uint64 new_bytes;
+        PcmapEntry *n;
+        if (*cap == 0) {
+            new_cap = 1024;
+        }
+        else {
+            if (*cap > UINT32_MAX / 2)
+                return false;
+            new_cap = *cap * 2;
+        }
+        new_bytes = (uint64)sizeof(PcmapEntry) * new_cap;
+        if (new_bytes > UINT32_MAX)
+            return false;
+        n = (PcmapEntry *)wasm_runtime_malloc((uint32)new_bytes);
+        if (!n)
+            return false;
+        if (*entries && *count > 0) {
+            bh_memcpy_s(n, (uint32)new_bytes, *entries,
+                        (uint32)((uint64)sizeof(PcmapEntry) * (*count)));
+        }
+        if (*entries)
+            wasm_runtime_free(*entries);
+        *entries = n;
+        *cap = new_cap;
+    }
+    (*entries)[*count].text_off = text_off;
+    (*entries)[*count].wasm_off = wasm_off;
+    (*entries)[*count].seq = (*seq)++;
+    (*count)++;
+    return true;
+}
+
+static bool
+aot_emit_pcmap_file(AOTCompContext *comp_ctx, AOTObjectData *obj_data)
+{
+    LLVMSectionIteratorRef sec_itr = NULL;
+    const uint8 *dbg_buf = NULL;
+    uint32 dbg_size = 0;
+    DebugLineReloc *relocs = NULL;
+    uint32 reloc_count = 0, reloc_cap = 0;
+    PcmapEntry *entries = NULL;
+    uint32 entry_count = 0, entry_cap = 0, seq = 0;
+    const uint8 *p, *end;
+    FILE *fp = NULL;
+    bool ret = false;
+    bool is_binary_32bit = is_32bit_binary(obj_data);
+    bool is_binary_little_endian = is_little_endian_binary(obj_data);
+
+    if (!comp_ctx->pcmap_file)
+        return true;
+
+#if WASM_ENABLE_DEBUG_AOT != 0
+    aot_set_last_error(
+        "pcmap: --emit-pcmap is incompatible with WASM_ENABLE_DEBUG_AOT.");
+    return false;
+#endif
+
+    if (!(sec_itr = LLVMObjectFileCopySectionIterator(obj_data->binary))) {
+        aot_set_last_error("pcmap: llvm get section iterator failed.");
+        return false;
+    }
+
+    while (!LLVMObjectFileIsSectionIteratorAtEnd(obj_data->binary, sec_itr)) {
+        const char *name = LLVMGetSectionName(sec_itr);
+        if (name && !strcmp(name, ".debug_line")) {
+            dbg_buf = (const uint8 *)LLVMGetSectionContents(sec_itr);
+            dbg_size = (uint32)LLVMGetSectionSize(sec_itr);
+        }
+        else if (name
+                 && (!strcmp(name, ".rela.debug_line")
+                     || !strcmp(name, ".rel.debug_line"))) {
+            /* LLVMGetRelocations operates on the .rel/.rela section itself. */
+            bool has_addend = (!strcmp(name, ".rela.debug_line"));
+            const uint8 *rela_content =
+                has_addend ? (const uint8 *)LLVMGetSectionContents(sec_itr)
+                           : NULL;
+            uint64 rela_size = has_addend ? LLVMGetSectionSize(sec_itr) : 0;
+            uint64 rela_off = 0;
+            LLVMRelocationIteratorRef rel_itr = LLVMGetRelocations(sec_itr);
+            if (rel_itr) {
+                while (!LLVMIsRelocationIteratorAtEnd(sec_itr, rel_itr)) {
+                    uint64 rel_off = LLVMGetRelocationOffset(rel_itr);
+                    LLVMSymbolIteratorRef sym = LLVMGetRelocationSymbol(rel_itr);
+                    int64 addend = 0;
+                    uint64 base = 0;
+
+                    if (has_addend && rela_content) {
+                        if (is_binary_32bit) {
+                            if (rela_off + sizeof(struct elf32_rela)
+                                <= rela_size) {
+                                int32 a32 =
+                                    (int32)(((const struct elf32_rela
+                                                  *)(rela_content + rela_off))
+                                                ->r_addend);
+                                if (is_binary_little_endian
+                                    != is_little_endian())
+                                    exchange_uint32((uint8 *)&a32);
+                                addend = (int64)a32;
+                                rela_off += sizeof(struct elf32_rela);
+                            }
+                        }
+                        else {
+                            if (rela_off + sizeof(struct elf64_rela)
+                                <= rela_size) {
+                                int64 a64 =
+                                    (int64)(((const struct elf64_rela
+                                                  *)(rela_content + rela_off))
+                                                ->r_addend);
+                                if (is_binary_little_endian
+                                    != is_little_endian())
+                                    exchange_uint64((uint8 *)&a64);
+                                addend = a64;
+                                rela_off += sizeof(struct elf64_rela);
+                            }
+                        }
+                    }
+
+                    if (sym) {
+                        LLVMSectionIteratorRef contain_sec =
+                            LLVMObjectFileCopySectionIterator(
+                                obj_data->binary);
+                        const char *sec_name = NULL;
+                        base += LLVMGetSymbolAddress(sym);
+                        if (contain_sec) {
+                            LLVMMoveToContainingSection(contain_sec, sym);
+                            if (!LLVMObjectFileIsSectionIteratorAtEnd(
+                                    obj_data->binary, contain_sec)) {
+                                sec_name = LLVMGetSectionName(contain_sec);
+                            }
+                            LLVMDisposeSectionIterator(contain_sec);
+                        }
+                        if (!sec_name) {
+                            sec_name = LLVMGetSymbolName(sym);
+                        }
+                        if (sec_name
+                            && (!strcmp(sec_name, ".text.unlikely.")
+                                || !strcmp(sec_name, ".ltext.unlikely."))) {
+                            base += align_uint(obj_data->text_size, 4);
+                        }
+                        else if (sec_name
+                                 && (!strcmp(sec_name, ".text.hot.")
+                                     || !strcmp(sec_name, ".ltext.hot."))) {
+                            base += align_uint(obj_data->text_size, 4)
+                                    + align_uint(obj_data->text_unlikely_size,
+                                                 4);
+                        }
+                        LLVMDisposeSymbolIterator(sym);
+                    }
+                    base = (uint64)((int64)base + addend);
+
+                    if (reloc_count >= reloc_cap) {
+                        uint32 nc;
+                        uint64 nb;
+                        DebugLineReloc *nr;
+                        if (reloc_cap == 0) {
+                            nc = 16;
+                        }
+                        else {
+                            if (reloc_cap > UINT32_MAX / 2) {
+                                LLVMDisposeRelocationIterator(rel_itr);
+                                aot_set_last_error("pcmap: reloc overflow.");
+                                goto fail;
+                            }
+                            nc = reloc_cap * 2;
+                        }
+                        nb = (uint64)sizeof(DebugLineReloc) * nc;
+                        if (nb > UINT32_MAX
+                            || !(nr = (DebugLineReloc *)wasm_runtime_malloc(
+                                     (uint32)nb))) {
+                            LLVMDisposeRelocationIterator(rel_itr);
+                            aot_set_last_error("pcmap: out of memory.");
+                            goto fail;
+                        }
+                        if (relocs && reloc_count > 0) {
+                            bh_memcpy_s(
+                                nr, (uint32)nb, relocs,
+                                (uint32)((uint64)sizeof(DebugLineReloc)
+                                         * reloc_count));
+                        }
+                        if (relocs)
+                            wasm_runtime_free(relocs);
+                        relocs = nr;
+                        reloc_cap = nc;
+                    }
+                    relocs[reloc_count].offset = rel_off;
+                    relocs[reloc_count].target_base = base;
+                    reloc_count++;
+                    LLVMMoveToNextRelocation(rel_itr);
+                }
+                LLVMDisposeRelocationIterator(rel_itr);
+            }
+        }
+        LLVMMoveToNextSection(sec_itr);
+    }
+    LLVMDisposeSectionIterator(sec_itr);
+    sec_itr = NULL;
+
+    p = dbg_buf;
+    end = dbg_buf ? (dbg_buf + dbg_size) : NULL;
+    while (p && p + 10 <= end) {
+        uint32 unit_len = pcmap_read_u32(p, is_binary_little_endian);
+        const uint8 *unit_end, *prog_start;
+        uint16 version;
+        uint32 header_len;
+        uint8 min_insn_len, max_ops_per_insn = 1, default_is_stmt;
+        int8 line_base;
+        uint8 line_range, opcode_base;
+        const uint8 *std_op_lens;
+        uint64 address = 0;
+        int64 line = 1;
+
+        p += 4;
+        if (unit_len == 0xffffffffu || (uint64)(end - p) < unit_len) {
+            break;
+        }
+        unit_end = p + unit_len;
+        if (p + 2 > unit_end)
+            break;
+        version = pcmap_read_u16(p, is_binary_little_endian);
+        p += 2;
+        if (version >= 5) {
+            if (p + 2 > unit_end)
+                break;
+            p += 2; /* address_size, segment_selector_size */
+        }
+        if (p + 4 > unit_end)
+            break;
+        header_len = pcmap_read_u32(p, is_binary_little_endian);
+        p += 4;
+        if ((uint64)(unit_end - p) < header_len)
+            break;
+        prog_start = p + header_len;
+
+        if (p + (version >= 4 ? 6 : 5) > prog_start) {
+            p = unit_end;
+            continue;
+        }
+        min_insn_len = *p++;
+        if (version >= 4) {
+            max_ops_per_insn = *p++;
+        }
+        (void)max_ops_per_insn;
+        default_is_stmt = *p++;
+        (void)default_is_stmt;
+        line_base = (int8)*p++;
+        line_range = *p++;
+        opcode_base = *p++;
+        std_op_lens = p;
+        if (opcode_base == 0 || line_range == 0
+            || p + (opcode_base - 1) > prog_start) {
+            p = unit_end;
+            continue;
+        }
+
+        p = prog_start;
+        while (p < unit_end) {
+            uint8 op = *p++;
+            if (op == 0) {
+                uint64 ext_len = 0;
+                const uint8 *ext_end;
+                uint8 ext_op;
+                if (!pcmap_read_uleb128(&p, unit_end, &ext_len)
+                    || ext_len == 0 || (uint64)(unit_end - p) < ext_len) {
+                    break;
+                }
+                ext_end = p + ext_len;
+                ext_op = *p++;
+                if (ext_op == 1 /* DW_LNE_end_sequence */) {
+                    if (!pcmap_append(&entries, &entry_count, &entry_cap,
+                                      address, 0, &seq)) {
+                        aot_set_last_error("pcmap: out of memory.");
+                        goto fail;
+                    }
+                    address = 0;
+                    line = 1;
+                }
+                else if (ext_op == 2 /* DW_LNE_set_address */) {
+                    uint64 field_off = (uint64)(p - dbg_buf);
+                    uint64 addr = 0;
+                    uint32 ri;
+                    if (ext_len - 1 == 4 && p + 4 <= ext_end) {
+                        addr = pcmap_read_u32(p, is_binary_little_endian);
+                    }
+                    else if (ext_len - 1 == 8 && p + 8 <= ext_end) {
+                        addr = pcmap_read_u64(p, is_binary_little_endian);
+                    }
+                    for (ri = 0; ri < reloc_count; ri++) {
+                        if (relocs[ri].offset == field_off) {
+                            addr += relocs[ri].target_base;
+                            break;
+                        }
+                    }
+                    address = addr;
+                }
+                p = ext_end;
+            }
+            else if (op < opcode_base) {
+                uint64 uval = 0;
+                int64 sval = 0;
+                switch (op) {
+                    case 1: /* DW_LNS_copy */
+                        if (!pcmap_append(&entries, &entry_count, &entry_cap,
+                                          address, line, &seq)) {
+                            aot_set_last_error("pcmap: out of memory.");
+                            goto fail;
+                        }
+                        break;
+                    case 2: /* DW_LNS_advance_pc */
+                        if (!pcmap_read_uleb128(&p, unit_end, &uval))
+                            p = unit_end;
+                        else
+                            address += uval * min_insn_len;
+                        break;
+                    case 3: /* DW_LNS_advance_line */
+                        if (!pcmap_read_sleb128(&p, unit_end, &sval))
+                            p = unit_end;
+                        else
+                            line += sval;
+                        break;
+                    case 4:  /* DW_LNS_set_file */
+                    case 5:  /* DW_LNS_set_column */
+                    case 12: /* DW_LNS_set_isa */
+                        if (!pcmap_read_uleb128(&p, unit_end, &uval))
+                            p = unit_end;
+                        break;
+                    case 6:  /* DW_LNS_negate_stmt */
+                    case 7:  /* DW_LNS_set_basic_block */
+                    case 10: /* DW_LNS_set_prologue_end */
+                    case 11: /* DW_LNS_set_epilogue_begin */
+                        break;
+                    case 8: /* DW_LNS_const_add_pc */
+                        address +=
+                            (uint64)((255 - opcode_base) / line_range)
+                            * min_insn_len;
+                        break;
+                    case 9: /* DW_LNS_fixed_advance_pc */
+                        if (p + 2 <= unit_end) {
+                            address +=
+                                pcmap_read_u16(p, is_binary_little_endian);
+                            p += 2;
+                        }
+                        else {
+                            p = unit_end;
+                        }
+                        break;
+                    default:
+                    {
+                        uint8 n_args = std_op_lens[op - 1];
+                        while (n_args-- > 0 && p < unit_end) {
+                            if (!pcmap_read_uleb128(&p, unit_end, &uval)) {
+                                p = unit_end;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            else {
+                uint8 adj = (uint8)(op - opcode_base);
+                address += (uint64)(adj / line_range) * min_insn_len;
+                line += (int64)line_base + (int64)(adj % line_range);
+                if (!pcmap_append(&entries, &entry_count, &entry_cap, address,
+                                  line, &seq)) {
+                    aot_set_last_error("pcmap: out of memory.");
+                    goto fail;
+                }
+            }
+        }
+        p = unit_end;
+    }
+
+    /* Sort by (text_off, seq), keep the last entry per identical text_off,
+       and collapse consecutive entries with identical wasm_off. */
+    if (entry_count > 1) {
+        qsort(entries, entry_count, sizeof(PcmapEntry), pcmap_entry_cmp);
+    }
+    uint32 out_count = 0;
+    for (uint32 i = 0; i < entry_count; i++) {
+        if (i + 1 < entry_count
+            && entries[i].text_off == entries[i + 1].text_off) {
+            continue;
+        }
+        if (out_count > 0
+            && entries[out_count - 1].wasm_off == entries[i].wasm_off) {
+            continue;
+        }
+        entries[out_count++] = entries[i];
+    }
+
+    if (!(fp = fopen(comp_ctx->pcmap_file, "wb"))) {
+        aot_set_last_error("open or create pcmap file failed.");
+        goto fail;
+    }
+    uint8 hdr[12] = { 'P', 'C', 'M', '1', 1, 0, 0, 0, 0, 0, 0, 0 };
+    hdr[8] = (uint8)(out_count & 0xffu);
+    hdr[9] = (uint8)((out_count >> 8) & 0xffu);
+    hdr[10] = (uint8)((out_count >> 16) & 0xffu);
+    hdr[11] = (uint8)((out_count >> 24) & 0xffu);
+    if (fwrite(hdr, sizeof(hdr), 1, fp) != 1) {
+        aot_set_last_error("write pcmap header failed.");
+        goto fail;
+    }
+    for (uint32 i = 0; i < out_count; i++) {
+        uint8 rec[8];
+        uint32 t = entries[i].text_off;
+        uint32 w = entries[i].wasm_off;
+        rec[0] = (uint8)(t & 0xffu);
+        rec[1] = (uint8)((t >> 8) & 0xffu);
+        rec[2] = (uint8)((t >> 16) & 0xffu);
+        rec[3] = (uint8)((t >> 24) & 0xffu);
+        rec[4] = (uint8)(w & 0xffu);
+        rec[5] = (uint8)((w >> 8) & 0xffu);
+        rec[6] = (uint8)((w >> 16) & 0xffu);
+        rec[7] = (uint8)((w >> 24) & 0xffu);
+        if (fwrite(rec, sizeof(rec), 1, fp) != 1) {
+            aot_set_last_error("write pcmap entry failed.");
+            goto fail;
+        }
+    }
+    ret = true;
+
+fail:
+    if (fp)
+        fclose(fp);
+    if (sec_itr)
+        LLVMDisposeSectionIterator(sec_itr);
+    if (relocs)
+        wasm_runtime_free(relocs);
+    if (entries)
+        wasm_runtime_free(entries);
+    return ret;
+}
+
 AOTObjectData *
 aot_obj_data_create(AOTCompContext *comp_ctx)
 {
@@ -4525,7 +5071,8 @@ aot_obj_data_create(AOTCompContext *comp_ctx)
         || !aot_resolve_text(obj_data) || !aot_resolve_literal(obj_data)
         || !aot_resolve_object_data_sections(obj_data)
         || !aot_resolve_functions(comp_ctx, obj_data)
-        || !aot_resolve_object_relocation_groups(obj_data))
+        || !aot_resolve_object_relocation_groups(obj_data)
+        || !aot_emit_pcmap_file(comp_ctx, obj_data))
         goto fail;
 
     return obj_data;

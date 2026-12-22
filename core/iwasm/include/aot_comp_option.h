@@ -103,6 +103,7 @@ typedef struct AOTCompOption {
     char **custom_sections;
     uint32_t custom_sections_count;
     const char *stack_usage_file;
+    const char *pcmap_file;
     const char *llvm_passes;
     const char *builtin_intrinsics;
 } AOTCompOption, *aot_comp_option_t;

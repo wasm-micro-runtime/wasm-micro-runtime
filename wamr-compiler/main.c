@@ -177,6 +177,7 @@ print_help()
     printf("  --emit-frame-pointer[=all|non-leaf]\n");
     printf("                            Emit native frame pointers for trap-time call-stack unwinding\n");
     printf("                            (synchronous traps; use --bounds-checks=1 for OOB traps)\n");
+    printf("  --emit-pcmap=<file>       Emit off-device PCM1 native-PC to Wasm-offset map (aot format only)\n");
     printf("  --call-stack-features=<features>\n");
     printf("                            A comma-separated list of features when generating call stacks.\n");
     printf("                            By default, all features are enabled. To disable all features,\n");
@@ -675,6 +676,11 @@ main(int argc, char *argv[])
                    argv[0] + 21);
             goto fail0;
         }
+        else if (!strncmp(argv[0], "--emit-pcmap=", 13)) {
+            if (argv[0][13] == '\0')
+                PRINT_HELP_AND_EXIT();
+            option.pcmap_file = argv[0] + 13;
+        }
 #if WASM_ENABLE_LINUX_PERF != 0
         else if (!strcmp(argv[0], "--enable-linux-perf")) {
             enable_linux_perf = true;
@@ -791,6 +797,11 @@ main(int argc, char *argv[])
         option.enable_call_indirect_overlong = true;
         option.enable_bulk_memory_opt = true;
         option.enable_extended_const = true;
+    }
+
+    if (option.pcmap_file && option.output_format != AOT_FORMAT_FILE) {
+        printf("Error: --emit-pcmap is only supported with --format=aot\n");
+        goto fail0;
     }
 
     if (!use_dummy_wasm) {

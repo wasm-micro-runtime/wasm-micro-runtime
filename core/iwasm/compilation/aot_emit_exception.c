@@ -115,18 +115,16 @@ aot_emit_exception(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
         /* Call the aot_set_exception_with_id() function */
         param_values[0] = func_ctx->aot_inst;
         param_values[1] = func_ctx->exception_id_phi;
-        {
-            LLVMValueRef exce_call = LLVMBuildCall2(
-                comp_ctx->builder, func_type, func, param_values, 2, "");
-            if (!exce_call) {
-                aot_set_last_error("llvm build call failed.");
-                return false;
-            }
-            if (comp_ctx->emit_frame_pointer) {
-                /* Prevent sibling tail-call elimination so the trapping AOT
-                   frame stays on the native FP chain during trap capture. */
-                LLVMSetTailCallKind(exce_call, LLVMTailCallKindNoTail);
-            }
+        if (!(func_ctx->got_exception_call = LLVMBuildCall2(
+                  comp_ctx->builder, func_type, func, param_values, 2, ""))) {
+            aot_set_last_error("llvm build call failed.");
+            return false;
+        }
+        if (comp_ctx->emit_frame_pointer) {
+            /* Prevent sibling tail-call elimination so the trapping AOT
+               frame stays on the native FP chain during trap capture. */
+            LLVMSetTailCallKind(func_ctx->got_exception_call,
+                                LLVMTailCallKindNoTail);
         }
 
         /* Create return IR */
@@ -141,6 +139,27 @@ aot_emit_exception(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
 
     /* Add phi incoming value to got_exception block */
     LLVMAddIncoming(func_ctx->exception_id_phi, &exce_id, &block_curr, 1);
+    func_ctx->got_exception_site_count++;
+    if (comp_ctx->pcmap_file && func_ctx->debug_func
+        && func_ctx->got_exception_call) {
+        LLVMMetadataRef cur_loc =
+            LLVMGetCurrentDebugLocation2(comp_ctx->builder);
+        unsigned cur_line = cur_loc ? LLVMDILocationGetLine(cur_loc) : 0;
+        if (func_ctx->got_exception_site_count == 1) {
+            func_ctx->got_exception_line = cur_line;
+        }
+        else if (cur_line != func_ctx->got_exception_line) {
+            /* Distinct Wasm trap sites share got_exception:; clear its line to
+               0 so offline symbolizers never attribute site #2 to site #1. */
+            LLVMMetadataRef zero_loc = LLVMDIBuilderCreateDebugLocation(
+                comp_ctx->context, 0, 0, func_ctx->debug_func, NULL);
+            if (zero_loc) {
+                LLVMInstructionSetDebugLoc(func_ctx->got_exception_call,
+                                           zero_loc);
+            }
+            func_ctx->got_exception_line = 0;
+        }
+    }
 
     if (comp_ctx->aot_frame && comp_ctx->call_stack_features.trap_ip) {
         const uint8 *ip = comp_ctx->aot_frame->frame_ip;

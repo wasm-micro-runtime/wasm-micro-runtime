@@ -30,9 +30,7 @@
 
 #include "llvm-c/TargetMachine.h"
 #include "llvm-c/LLJIT.h"
-#if WASM_ENABLE_DEBUG_AOT != 0
 #include "llvm-c/DebugInfo.h"
-#endif
 
 #include "aot_orc_extra.h"
 #include "aot_comp_option.h"
@@ -267,9 +265,10 @@ typedef struct AOTFuncContext {
     /* current ip when exception is thrown */
     LLVMValueRef exception_ip_phi;
     LLVMValueRef func_type_indexes;
-#if WASM_ENABLE_DEBUG_AOT != 0
     LLVMMetadataRef debug_func;
-#endif
+    LLVMValueRef got_exception_call;
+    uint32 got_exception_site_count;
+    unsigned got_exception_line;
 #if WASM_ENABLE_BRANCH_HINTS != 0
     struct WASMCompilationHint *function_hints;
 #endif
@@ -388,11 +387,10 @@ typedef struct AOTCompContext {
     /* LLVM variables required to emit LLVM IR */
     LLVMContextRef context;
     LLVMBuilderRef builder;
-#if WASM_ENABLE_DEBUG_AOT
     LLVMDIBuilderRef debug_builder;
     LLVMMetadataRef debug_file;
     LLVMMetadataRef debug_comp_unit;
-#endif
+    LLVMMetadataRef pcmap_subroutine_type;
     LLVMTargetMachineRef target_machine;
     char *target_cpu;
     char target_arch[16];
@@ -498,6 +496,7 @@ typedef struct AOTCompContext {
     bool optimize;
 
     uint8 emit_frame_pointer;
+    const char *pcmap_file;
 
     /* Enable GC */
     bool enable_gc;
