@@ -20,7 +20,7 @@ include(FetchContent)
 FetchContent_Declare(
     simde
     GIT_REPOSITORY  https://github.com/simd-everywhere/simde
-    GIT_TAG v0.8.2
+    GIT_TAG v0.8.4-rc3
 )
 
 message("-- Fetching simde ..")
