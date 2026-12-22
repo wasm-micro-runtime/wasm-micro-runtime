@@ -4079,10 +4079,11 @@ wasm_runtime_init_wasi(WASMModuleInstanceCommon *module_inst,
          * for IPv6) used to wrap instead of failing, silently widening
          * the allowlist, e.g. 192.168.0.0/256 became /0. */
         if (mask_val > (strchr(address, ':') ? 128 : 32)) {
-            snprintf(error_buf, error_buf_size,
-                     "Invalid address pool entry: mask %ld is out of range, "
-                     "must be 0-32 for IPv4 or 0-128 for IPv6",
-                     mask_val);
+            (void)snprintf(
+                error_buf, error_buf_size,
+                "Invalid address pool entry: mask %ld is out of range, "
+                "must be 0-32 for IPv4 or 0-128 for IPv6",
+                mask_val);
             wasm_runtime_free(cp);
             goto fail;
         }
