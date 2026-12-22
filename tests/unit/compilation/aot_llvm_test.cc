@@ -286,3 +286,27 @@ TEST_F(aot_llvm_test_suite, aot_create_comp_context)
     comp_data->func_count = 0;
     comp_ctx = aot_create_comp_context(comp_data, &option);
 }
+
+/* The AOT compiler computes bytecode offsets (e.g. for trap IPs) as
+   ip - module->load_addr, so the wasm loader must record load_addr in
+   compiler builds even when dump-call-stack is disabled. */
+TEST_F(aot_llvm_test_suite, wasm_loader_records_load_addr)
+{
+    unsigned int wasm_file_size = 0;
+    unsigned char *wasm_file_buf = nullptr;
+    char error_buf[128] = { 0 };
+    wasm_module_t wasm_module = nullptr;
+
+    wasm_file_buf =
+        (unsigned char *)bh_read_file_to_buffer(WASM_FILE, &wasm_file_size);
+    ASSERT_NE(wasm_file_buf, nullptr);
+    wasm_module = wasm_runtime_load(wasm_file_buf, wasm_file_size, error_buf,
+                                    sizeof(error_buf));
+    ASSERT_NE(wasm_module, nullptr) << error_buf;
+
+    EXPECT_EQ(wasm_file_buf, ((WASMModule *)wasm_module)->load_addr);
+    EXPECT_EQ(wasm_file_size, ((WASMModule *)wasm_module)->load_size);
+
+    wasm_runtime_unload(wasm_module);
+    wasm_runtime_free(wasm_file_buf);
+}
