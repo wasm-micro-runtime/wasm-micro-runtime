@@ -1456,7 +1456,7 @@ aot_compile_op_array_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                           uint32 type_index)
 {
     LLVMValueRef len, array_obj, fill_value = NULL, offset, array_len, cmp[2],
-                                 boundary, loop_counter_addr, loop_counter_val;
+        boundary, max_offset, loop_counter_addr, loop_counter_val;
     LLVMBasicBlockRef check_obj_succ, len_gt_zero, len_le_zero, inner_else;
     LLVMBasicBlockRef fill_loop_header, fill_loop_body;
     WASMArrayType *compile_time_array_type =
@@ -1524,13 +1524,17 @@ aot_compile_op_array_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     /* Move builder to len > 0 block */
     SET_BUILDER_POS(len_gt_zero);
     /* dst_offset > UINT32_MAX - len */
+    if (!(max_offset = LLVMBuildSub(comp_ctx->builder, I32_CONST(UINT32_MAX),
+                                    len, ""))) {
+        aot_set_last_error("llvm build failed.");
+        goto fail;
+    }
+    BUILD_ICMP(LLVMIntUGT, offset, max_offset, cmp[0], "boundary_check1");
+    /* dst_offset + len > wasm_array_obj_length(dst_obj) */
     if (!(boundary = LLVMBuildAdd(comp_ctx->builder, offset, len, ""))) {
         aot_set_last_error("llvm build failed.");
         goto fail;
     }
-    BUILD_ICMP(LLVMIntUGT, boundary, I32_CONST(UINT32_MAX), cmp[0],
-               "boundary_check1");
-    /* dst_offset + len > wasm_array_obj_length(dst_obj) */
     if (!aot_array_obj_length(comp_ctx, array_obj, &array_len))
         goto fail;
     BUILD_ICMP(LLVMIntUGT, boundary, array_len, cmp[1], "boundary_check2");
@@ -1640,7 +1644,7 @@ aot_compile_op_array_copy(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                           uint32 type_index, uint32 src_type_index)
 {
     LLVMValueRef len, src_offset, src_obj, dst_offset, dst_obj, array_len,
-        cmp[4], boundary;
+        cmp[4], boundary, max_offset;
     LLVMBasicBlockRef check_objs_succ, len_gt_zero, len_le_zero, inner_else;
     int i;
 
@@ -1684,24 +1688,27 @@ aot_compile_op_array_copy(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     /* Move builder to len > 0 block */
     SET_BUILDER_POS(len_gt_zero);
     /* dst_offset > UINT32_MAX - len */
+    if (!(max_offset = LLVMBuildSub(comp_ctx->builder, I32_CONST(UINT32_MAX),
+                                    len, ""))) {
+        aot_set_last_error("llvm build failed.");
+        goto fail;
+    }
+    BUILD_ICMP(LLVMIntUGT, dst_offset, max_offset, cmp[0], "boundary_check1");
+    /* dst_offset + len > wasm_array_obj_length(dst_obj) */
     if (!(boundary = LLVMBuildAdd(comp_ctx->builder, dst_offset, len, ""))) {
         aot_set_last_error("llvm build failed.");
         goto fail;
     }
-    BUILD_ICMP(LLVMIntUGT, boundary, I32_CONST(UINT32_MAX), cmp[0],
-               "boundary_check1");
-    /* dst_offset + len > wasm_array_obj_length(dst_obj) */
     if (!aot_array_obj_length(comp_ctx, dst_obj, &array_len))
         goto fail;
     BUILD_ICMP(LLVMIntUGT, boundary, array_len, cmp[1], "boundary_check2");
     /* src_offset > UINT32_MAX - len */
+    BUILD_ICMP(LLVMIntUGT, src_offset, max_offset, cmp[2], "boundary_check3");
+    /* src_offset + len > wasm_array_obj_length(src_obj) */
     if (!(boundary = LLVMBuildAdd(comp_ctx->builder, src_offset, len, ""))) {
         aot_set_last_error("llvm build failed.");
         goto fail;
     }
-    BUILD_ICMP(LLVMIntUGT, boundary, I32_CONST(UINT32_MAX), cmp[2],
-               "boundary_check3");
-    /* src_offset + len > wasm_array_obj_length(src_obj) */
     if (!aot_array_obj_length(comp_ctx, src_obj, &array_len))
         goto fail;
     BUILD_ICMP(LLVMIntUGT, boundary, array_len, cmp[3], "boundary_check4");
