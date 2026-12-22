@@ -3543,6 +3543,10 @@ aot_destroy_comp_context(AOTCompContext *comp_ctx)
         aot_destroy_func_contexts(comp_ctx, comp_ctx->func_ctxes,
                                   comp_ctx->func_ctx_count);
 
+    if (comp_ctx->native_symbol_map) {
+        bh_hash_map_destroy(comp_ctx->native_symbol_map);
+    }
+
     if (bh_list_length(&comp_ctx->native_symbols) > 0) {
         AOTNativeSymbol *sym = bh_list_first_elem(&comp_ctx->native_symbols);
         while (sym) {
@@ -3565,7 +3569,8 @@ aot_destroy_comp_context(AOTCompContext *comp_ctx)
 }
 
 static bool
-insert_native_symbol(AOTCompContext *comp_ctx, const char *symbol, int32 idx)
+insert_native_symbol(AOTCompContext *comp_ctx, const char *symbol, int32 idx,
+                     bool add_to_map)
 {
     AOTNativeSymbol *sym = wasm_runtime_malloc(sizeof(AOTNativeSymbol));
     int ret;
@@ -3591,6 +3596,70 @@ insert_native_symbol(AOTCompContext *comp_ctx, const char *symbol, int32 idx)
         return false;
     }
 
+    if (add_to_map
+        && !bh_hash_map_insert(comp_ctx->native_symbol_map, sym->symbol, sym)) {
+        bh_list_remove(&comp_ctx->native_symbols, sym);
+        wasm_runtime_free(sym);
+        aot_set_last_error("insert native symbol to map failed.");
+        return false;
+    }
+
+    return true;
+}
+
+typedef struct NativeSymbolMapRehashData {
+    HashMap *new_map;
+    bool success;
+} NativeSymbolMapRehashData;
+
+static void
+rehash_native_symbol_map_cb(void *key, void *value, void *user_data)
+{
+    NativeSymbolMapRehashData *data = user_data;
+
+    if (data->success && !bh_hash_map_insert(data->new_map, key, value)) {
+        data->success = false;
+    }
+}
+
+static bool
+grow_native_symbol_map(AOTCompContext *comp_ctx)
+{
+    HashMap *new_map;
+    NativeSymbolMapRehashData data;
+    uint32 new_size;
+
+    if (comp_ctx->native_symbol_map_size >= HASH_MAP_MAX_SIZE
+        || bh_list_length(&comp_ctx->native_symbols)
+               < comp_ctx->native_symbol_map_size * 2) {
+        return true;
+    }
+
+    new_size = comp_ctx->native_symbol_map_size * 2;
+    if (new_size > HASH_MAP_MAX_SIZE) {
+        new_size = HASH_MAP_MAX_SIZE;
+    }
+
+    if (!(new_map = bh_hash_map_create(
+              new_size, false, (HashFunc)wasm_string_hash,
+              (KeyEqualFunc)wasm_string_equal, NULL, NULL))) {
+        aot_set_last_error("create native symbol map failed.");
+        return false;
+    }
+
+    data.new_map = new_map;
+    data.success = true;
+    if (!bh_hash_map_traverse(comp_ctx->native_symbol_map,
+                              rehash_native_symbol_map_cb, &data)
+        || !data.success) {
+        bh_hash_map_destroy(new_map);
+        aot_set_last_error("rehash native symbol map failed.");
+        return false;
+    }
+
+    bh_hash_map_destroy(comp_ctx->native_symbol_map);
+    comp_ctx->native_symbol_map = new_map;
+    comp_ctx->native_symbol_map_size = new_size;
     return true;
 }
 
@@ -3600,44 +3669,48 @@ aot_get_native_symbol_index(AOTCompContext *comp_ctx, const char *symbol)
     int32 idx = -1;
     AOTNativeSymbol *sym = NULL;
 
-    sym = bh_list_first_elem(&comp_ctx->native_symbols);
-
-    /* Lookup an existing symbol record */
-
-    while (sym) {
-        if (strcmp(sym->symbol, symbol) == 0) {
-            idx = sym->index;
-            break;
-        }
-        sym = bh_list_elem_next(sym);
-    }
-
-    /* Given symbol is not exist in list, then we alloc a new index for it */
-
-    if (idx < 0) {
-        if (comp_ctx->pointer_size == sizeof(uint32)
-            && (!strncmp(symbol, "f64#", 4) || !strncmp(symbol, "i64#", 4))) {
-            idx = bh_list_length(&comp_ctx->native_symbols);
-            /* Add 4 bytes padding on 32-bit target to make sure that
-               the f64 const is stored on 8-byte aligned address */
-            if (idx & 1) {
-                if (!insert_native_symbol(comp_ctx, "__ignore", idx)) {
-                    return -1;
-                }
-            }
-        }
-
-        idx = bh_list_length(&comp_ctx->native_symbols);
-        if (!insert_native_symbol(comp_ctx, symbol, idx)) {
+    if (!comp_ctx->native_symbol_map) {
+        if (!(comp_ctx->native_symbol_map = bh_hash_map_create(
+                  32, false, (HashFunc)wasm_string_hash,
+                  (KeyEqualFunc)wasm_string_equal, NULL, NULL))) {
+            aot_set_last_error("create native symbol map failed.");
             return -1;
         }
+        comp_ctx->native_symbol_map_size = 32;
+    }
 
-        if (comp_ctx->pointer_size == sizeof(uint32)
-            && (!strncmp(symbol, "f64#", 4) || !strncmp(symbol, "i64#", 4))) {
-            /* f64 const occupies 2 pointer slots on 32-bit target */
-            if (!insert_native_symbol(comp_ctx, "__ignore", idx + 1)) {
+    /* Lookup an existing symbol record */
+    if ((sym = bh_hash_map_find(comp_ctx->native_symbol_map, (void *)symbol))) {
+        return sym->index;
+    }
+
+    /* Given symbol does not exist in map, allocate a new index for it */
+    if (comp_ctx->pointer_size == sizeof(uint32)
+        && (!strncmp(symbol, "f64#", 4) || !strncmp(symbol, "i64#", 4))) {
+        idx = bh_list_length(&comp_ctx->native_symbols);
+        /* Add 4 bytes padding on 32-bit target to make sure that
+           the f64 const is stored on 8-byte aligned address */
+        if (idx & 1) {
+            if (!insert_native_symbol(comp_ctx, "__ignore", idx, false)) {
                 return -1;
             }
+        }
+    }
+
+    idx = bh_list_length(&comp_ctx->native_symbols);
+    if (!grow_native_symbol_map(comp_ctx)) {
+        return -1;
+    }
+
+    if (!insert_native_symbol(comp_ctx, symbol, idx, true)) {
+        return -1;
+    }
+
+    if (comp_ctx->pointer_size == sizeof(uint32)
+        && (!strncmp(symbol, "f64#", 4) || !strncmp(symbol, "i64#", 4))) {
+        /* f64 const occupies 2 pointer slots on 32-bit target */
+        if (!insert_native_symbol(comp_ctx, "__ignore", idx + 1, false)) {
+            return -1;
         }
     }
 

@@ -412,6 +412,8 @@ typedef struct AOTCompContext {
     /* AOT indirect mode flag & symbol list */
     bool is_indirect_mode;
     bh_list native_symbols;
+    HashMap *native_symbol_map;
+    uint32 native_symbol_map_size;
 
     /* Bulk memory feature */
     bool enable_bulk_memory;
