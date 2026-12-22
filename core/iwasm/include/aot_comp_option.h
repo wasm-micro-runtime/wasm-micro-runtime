@@ -53,6 +53,14 @@ typedef enum {
     AOT_STACK_FRAME_TYPE_STANDARD,
 } AOTStackFrameType;
 
+typedef enum {
+    AOT_FRAME_POINTER_OFF = 0,
+    /* Emit frame pointers in all functions ("frame-pointer"="all") */
+    AOT_FRAME_POINTER_ALL = 1,
+    /* Emit frame pointers in non-leaf functions ("frame-pointer"="non-leaf") */
+    AOT_FRAME_POINTER_NON_LEAF = 2,
+} AOTFramePointerMode;
+
 typedef struct AOTCompOption {
     bool is_jit_mode;
     bool is_indirect_mode;
@@ -84,6 +92,7 @@ typedef struct AOTCompOption {
     bool quick_invoke_c_api_import;
     bool enable_shared_heap;
     bool enable_shared_chain;
+    uint8_t emit_frame_pointer;
     char *use_prof_file;
     uint32_t opt_level;
     uint32_t size_level;
@@ -94,6 +103,7 @@ typedef struct AOTCompOption {
     char **custom_sections;
     uint32_t custom_sections_count;
     const char *stack_usage_file;
+    const char *pcmap_file;
     const char *llvm_passes;
     const char *builtin_intrinsics;
 } AOTCompOption, *aot_comp_option_t;

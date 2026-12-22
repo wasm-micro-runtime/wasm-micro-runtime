@@ -4,6 +4,7 @@
  */
 
 #include "aot_runtime.h"
+#include "aot_reloc.h"
 #include "../compilation/aot_stack_frame.h"
 #include "bh_log.h"
 #include "mem_alloc.h"
@@ -16,6 +17,11 @@
 #endif
 #if WASM_ENABLE_THREAD_MGR != 0
 #include "../libraries/thread-mgr/thread_manager.h"
+#endif
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+#include <sanitizer/msan_interface.h>
+#endif
 #endif
 
 /*
@@ -2460,6 +2466,9 @@ aot_lookup_function(const AOTModuleInstance *module_inst, const char *name)
 }
 
 #ifdef OS_ENABLE_HW_BOUND_CHECK
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 static bool
 invoke_native_with_hw_bound_check(WASMExecEnv *exec_env, void *func_ptr,
                                   const WASMFuncType *func_type,
@@ -2594,6 +2603,9 @@ aot_set_stack_frame_callback(stack_frame_callback_t callback)
 }
 #endif
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
                   unsigned argc, uint32 argv[])
@@ -2676,6 +2688,18 @@ aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
     /* Set exec env, so it can be later retrieved from instance */
     module_inst->cur_exec_env = exec_env;
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+    void *prev_aot_entry_fp = exec_env->aot_entry_fp;
+    korp_tid prev_aot_entry_thread = exec_env->aot_entry_thread;
+    exec_env->aot_entry_fp = __builtin_frame_address(0);
+    exec_env->aot_entry_thread = os_self_thread();
+    exception_lock(module_inst);
+    if (module_inst->cur_exception[0] == '\0' && module_inst->frames) {
+        destroy_c_api_frames(module_inst->frames);
+    }
+    exception_unlock(module_inst);
+#endif
+
     if (ext_ret_count > 0) {
         uint32 cell_num = 0, i;
         uint8 *ext_ret_types = func_type->types + func_type->param_count + 1;
@@ -2697,6 +2721,10 @@ aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
             && !(argv1 = runtime_malloc(size, module_inst->cur_exception,
                                         sizeof(module_inst->cur_exception)))) {
             aot_set_exception_with_id(module_inst, EXCE_OUT_OF_MEMORY);
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+            exec_env->aot_entry_fp = prev_aot_entry_fp;
+            exec_env->aot_entry_thread = prev_aot_entry_thread;
+#endif
             return false;
         }
 
@@ -2716,9 +2744,14 @@ aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
 
 #if WASM_ENABLE_AOT_STACK_FRAME != 0
         if (!is_frame_per_function(exec_env)
+            && !(module->feature_flags & WASM_FEATURE_FRAME_POINTER)
             && !aot_alloc_frame(exec_env, function->func_index)) {
             if (argv1 != argv1_buf)
                 wasm_runtime_free(argv1);
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+            exec_env->aot_entry_fp = prev_aot_entry_fp;
+            exec_env->aot_entry_thread = prev_aot_entry_thread;
+#endif
             return false;
         }
 #endif
@@ -2726,6 +2759,11 @@ aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
         ret = invoke_native_internal(exec_env, function->u.func.func_ptr,
                                      func_type, NULL, attachment, argv1, argc,
                                      argv);
+
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+        exec_env->aot_entry_fp = prev_aot_entry_fp;
+        exec_env->aot_entry_thread = prev_aot_entry_thread;
+#endif
 
         if (!ret) {
 #ifdef AOT_STACK_FRAME_DEBUG
@@ -2792,13 +2830,23 @@ aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
            frame-per-function mode the frame is allocated at the
            beginning of the function. */
         if (!is_frame_per_function(exec_env)
+            && !(module->feature_flags & WASM_FEATURE_FRAME_POINTER)
             && !aot_alloc_frame(exec_env, function->func_index)) {
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+            exec_env->aot_entry_fp = prev_aot_entry_fp;
+            exec_env->aot_entry_thread = prev_aot_entry_thread;
+#endif
             return false;
         }
 #endif
 
         ret = invoke_native_internal(exec_env, func_ptr, func_type, NULL,
                                      attachment, argv, argc, argv);
+
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+        exec_env->aot_entry_fp = prev_aot_entry_fp;
+        exec_env->aot_entry_thread = prev_aot_entry_thread;
+#endif
 
         if (!ret) {
 #ifdef AOT_STACK_FRAME_DEBUG
@@ -2825,17 +2873,24 @@ aot_call_function(WASMExecEnv *exec_env, AOTFunctionInstance *function,
     }
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 aot_set_exception(AOTModuleInstance *module_inst, const char *exception)
 {
     wasm_set_exception(module_inst, exception);
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 aot_set_exception_with_id(AOTModuleInstance *module_inst, uint32 id)
 {
-    if (id != EXCE_ALREADY_THROWN)
+    if (id != EXCE_ALREADY_THROWN) {
         wasm_set_exception_with_id(module_inst, id);
+    }
 #ifdef OS_ENABLE_HW_BOUND_CHECK
     wasm_runtime_access_exce_check_guard_page();
 #endif
@@ -3278,6 +3333,9 @@ aot_enlarge_memory_with_idx(AOTModuleInstance *module_inst,
     return wasm_enlarge_memory_with_idx(module_inst, inc_page_count, memidx);
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 aot_invoke_native(WASMExecEnv *exec_env, uint32 func_idx, uint32 argc,
                   uint32 *argv)
@@ -3366,6 +3424,11 @@ aot_invoke_native(WASMExecEnv *exec_env, uint32 func_idx, uint32 argc,
     }
 
 fail:
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+    if (!ret) {
+        aot_capture_native_call_stack(exec_env, __builtin_frame_address(0));
+    }
+#endif
 #ifdef OS_ENABLE_HW_BOUND_CHECK
     if (!ret)
         wasm_runtime_access_exce_check_guard_page();
@@ -3373,6 +3436,9 @@ fail:
     return ret;
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 aot_call_indirect(WASMExecEnv *exec_env, uint32 tbl_idx, uint32 table_elem_idx,
                   uint32 argc, uint32 *argv)
@@ -3495,6 +3561,7 @@ aot_call_indirect(WASMExecEnv *exec_env, uint32 tbl_idx, uint32 table_elem_idx,
 #if WASM_ENABLE_AOT_STACK_FRAME != 0
         void *prev_frame = get_top_frame(exec_env);
         if (!is_frame_per_function(exec_env)
+            && !(aot_module->feature_flags & WASM_FEATURE_FRAME_POINTER)
             && !aot_alloc_frame(exec_env, func_idx)) {
             if (argv1 != argv1_buf)
                 wasm_runtime_free(argv1);
@@ -3557,6 +3624,7 @@ aot_call_indirect(WASMExecEnv *exec_env, uint32 tbl_idx, uint32 table_elem_idx,
            frame-per-function mode the frame is allocated at the
            beginning of the function. */
         if (!is_frame_per_function(exec_env)
+            && !(aot_module->feature_flags & WASM_FEATURE_FRAME_POINTER)
             && !aot_alloc_frame(exec_env, func_idx)) {
             return false;
         }
@@ -3577,12 +3645,18 @@ aot_call_indirect(WASMExecEnv *exec_env, uint32 tbl_idx, uint32 table_elem_idx,
     }
 
 fail:
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+    aot_capture_native_call_stack(exec_env, __builtin_frame_address(0));
+#endif
 #ifdef OS_ENABLE_HW_BOUND_CHECK
     wasm_runtime_access_exce_check_guard_page();
 #endif
     return false;
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 aot_check_app_addr_and_convert(AOTModuleInstance *module_inst, bool is_str,
                                uint64 app_buf_addr, uint64 app_buf_size,
@@ -3626,6 +3700,9 @@ aot_sqrtf(float x)
 }
 
 #if WASM_ENABLE_BULK_MEMORY != 0
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 aot_memory_init(AOTModuleInstance *module_inst, uint32 seg_index, uint32 offset,
                 uint32 len, size_t dst)
@@ -3905,6 +3982,9 @@ aot_drop_table_seg(AOTModuleInstance *module_inst, uint32 tbl_seg_idx)
         tbl_seg_idx);
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 aot_table_init(AOTModuleInstance *module_inst, uint32 tbl_idx,
                uint32 tbl_seg_idx, uint32 length, uint32 src_offset,
@@ -3968,6 +4048,9 @@ aot_table_init(AOTModuleInstance *module_inst, uint32 tbl_idx,
     }
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 aot_table_copy(AOTModuleInstance *module_inst, uint32 src_tbl_idx,
                uint32 dst_tbl_idx, uint32 length, uint32 src_offset,
@@ -4000,6 +4083,9 @@ aot_table_copy(AOTModuleInstance *module_inst, uint32 src_tbl_idx,
                  length * sizeof(table_elem_type_t));
 }
 
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 void
 aot_table_fill(AOTModuleInstance *module_inst, uint32 tbl_idx, uint32 length,
                table_elem_type_t val, uint32 data_offset)
@@ -4066,7 +4152,6 @@ aot_table_grow(AOTModuleInstance *module_inst, uint32 tbl_idx, uint32 inc_size,
 }
 #endif /* WASM_ENABLE_REF_TYPES != 0 || WASM_ENABLE_GC != 0 */
 
-#if WASM_ENABLE_AOT_STACK_FRAME != 0
 #if WASM_ENABLE_DUMP_CALL_STACK != 0 || WASM_ENABLE_PERF_PROFILING != 0
 #if WASM_ENABLE_CUSTOM_NAME_SECTION != 0
 static const char *
@@ -4129,6 +4214,7 @@ get_func_name_from_index(const AOTModuleInstance *module_inst,
 #endif /* end of WASM_ENABLE_DUMP_CALL_STACK != 0 || \
           WASM_ENABLE_PERF_PROFILING != 0 */
 
+#if WASM_ENABLE_AOT_STACK_FRAME != 0
 #if WASM_ENABLE_GC == 0
 static bool
 aot_alloc_standard_frame(WASMExecEnv *exec_env, uint32 func_index)
@@ -4492,11 +4578,211 @@ aot_copy_callstack(WASMExecEnv *exec_env, WASMCApiFrame *buffer,
 #endif // WASM_ENABLE_COPY_CALL_STACK
 
 #if WASM_ENABLE_DUMP_CALL_STACK != 0
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#if defined(__has_attribute)
+#if __has_attribute(no_sanitize)
+__attribute__((no_sanitize("address")))
+#endif
+#endif
+#endif
+static void
+aot_read_fp_record(uintptr_t fp, uintptr_t *out_next_fp,
+                   uintptr_t *out_ret_addr)
+{
+    const uintptr_t *rec = (const uintptr_t *)fp;
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+    __msan_unpoison(rec, sizeof(uintptr_t) * 2);
+#endif
+#endif
+    *out_next_fp = rec[0];
+    *out_ret_addr = rec[1];
+}
+
+void
+aot_clear_call_stack_frames_locked(AOTModuleInstance *module_inst)
+{
+    if (module_inst && module_inst->frames) {
+        destroy_c_api_frames(module_inst->frames);
+    }
+}
+
+/* Walk the native frame-pointer chain back to exec_env->aot_entry_fp on
+ * synchronous traps (software checks, unreachable, host-import traps).
+ * Hardware traps handled on a POSIX sigaltstack under OS_ENABLE_HW_BOUND_CHECK
+ * run on an alternate stack whose FP chain does not link to the AOT stack and
+ * safely bail out via the stack-boundary/span checks below; compile with
+ * --bounds-checks=1 / software stack checks if call stacks are needed on OOB
+ * memory or stack-overflow traps. */
+void
+aot_capture_native_call_stack(WASMExecEnv *exec_env, void *start_fp)
+{
+    AOTModuleInstance *module_inst;
+    AOTModule *module;
+    uint8 *os_stack_boundary;
+    uintptr_t code_start, code_end;
+    uintptr_t fp, entry_fp, sp_low;
+    uintptr_t site_pcs[64];
+    uintptr_t best_starts[64];
+    uint32 best_idxs[64];
+    uint32 count = 0, steps = 0, f, k;
+    const uint32 max_frames = (uint32)(sizeof(site_pcs) / sizeof(site_pcs[0]));
+    const uintptr_t max_stack_span = 64u * 1024u * 1024u;
+
+    if (!exec_env || !exec_env->module_inst || !start_fp
+        || !exec_env->aot_entry_fp
+        || exec_env->aot_entry_thread != os_self_thread()) {
+        return;
+    }
+
+    if (exec_env->module_inst->module_type != Wasm_Module_AoT) {
+        return;
+    }
+
+    module_inst = (AOTModuleInstance *)exec_env->module_inst;
+    module = (AOTModule *)module_inst->module;
+    if (!module || !(module->feature_flags & WASM_FEATURE_FRAME_POINTER)
+        || !module->code || module->code_size == 0 || module->func_count == 0
+        || !module->func_ptrs || !module_inst->frames) {
+        return;
+    }
+
+    /* Preserve the innermost trap's frames if already captured. */
+    exception_lock(module_inst);
+    if (bh_vector_size(module_inst->frames) > 0) {
+        exception_unlock(module_inst);
+        return;
+    }
+    exception_unlock(module_inst);
+
+    code_start = (uintptr_t)module->code;
+    {
+        uintptr_t text_size = (uintptr_t)module->code_size;
+        if (!module->is_indirect_mode) {
+            uintptr_t plt_size = (uintptr_t)get_plt_table_size();
+            if (text_size > plt_size) {
+                text_size -= plt_size;
+            }
+        }
+        code_end = code_start + text_size;
+    }
+    sp_low = (uintptr_t)start_fp;
+    entry_fp = (uintptr_t)exec_env->aot_entry_fp;
+    /* Compare against the actual OS stack bottom rather than
+       exec_env->native_stack_boundary (which adds WASM_STACK_GUARD_SIZE),
+       so C trap handlers running inside the guard margin on
+       EXCE_NATIVE_STACK_OVERFLOW still unwind. */
+    os_stack_boundary = os_thread_get_stack_boundary();
+    if (os_stack_boundary && sp_low < (uintptr_t)os_stack_boundary) {
+        return;
+    }
+    if (entry_fp <= sp_low || (entry_fp - sp_low) > max_stack_span) {
+        return;
+    }
+
+    fp = sp_low;
+    while (fp >= sp_low && fp < entry_fp && (fp & (sizeof(uintptr_t) - 1)) == 0
+           && count < max_frames && steps < 4096) {
+        uintptr_t next_fp = 0, ret_addr = 0, site_pc;
+        aot_read_fp_record(fp, &next_fp, &ret_addr);
+
+        site_pc = ret_addr;
+#if defined(BUILD_TARGET_THUMB) || defined(BUILD_TARGET_THUMB_VFP)
+        site_pc &= ~(uintptr_t)1;
+#endif
+        if (site_pc > code_start && site_pc <= code_end) {
+            site_pcs[count] = site_pc - 1;
+            best_starts[count] = 0;
+            best_idxs[count] = UINT32_MAX;
+            count++;
+        }
+
+        if (next_fp <= fp || next_fp > entry_fp) {
+            break;
+        }
+        fp = next_fp;
+        steps++;
+    }
+
+    if (count == 0) {
+        return;
+    }
+
+    /* Single linear scan over module->func_ptrs handles arbitrary text
+       ordering (e.g. .text / .text.unlikely. / .text.hot.) with 0 RAM. */
+    for (f = 0; f < module->func_count; f++) {
+        uintptr_t fstart = (uintptr_t)module->func_ptrs[f];
+#if defined(BUILD_TARGET_THUMB) || defined(BUILD_TARGET_THUMB_VFP)
+        fstart &= ~(uintptr_t)1;
+#endif
+        for (k = 0; k < count; k++) {
+            if (fstart <= site_pcs[k] && fstart >= best_starts[k]) {
+                best_starts[k] = fstart;
+                best_idxs[k] = f;
+            }
+        }
+    }
+
+    exception_lock(module_inst);
+    if (bh_vector_size(module_inst->frames) > 0) {
+        exception_unlock(module_inst);
+        return;
+    }
+    destroy_c_api_frames(module_inst->frames);
+    if (!bh_vector_init(module_inst->frames, count, sizeof(WASMCApiFrame),
+                        false)) {
+        exception_unlock(module_inst);
+        return;
+    }
+
+    for (k = 0; k < count; k++) {
+        WASMCApiFrame frame = { 0 };
+        if (best_idxs[k] == UINT32_MAX) {
+            continue;
+        }
+        frame.instance = module_inst;
+        frame.func_index = module->import_func_count + best_idxs[k];
+        frame.module_offset = (uint32)(site_pcs[k] - code_start);
+        frame.func_offset = (uint32)(site_pcs[k] - best_starts[k]);
+        frame.func_name_wp =
+            get_func_name_from_index(module_inst, frame.func_index);
+        if (!bh_vector_append(module_inst->frames, &frame)) {
+            destroy_c_api_frames(module_inst->frames);
+            exception_unlock(module_inst);
+            return;
+        }
+    }
+    exception_unlock(module_inst);
+}
+
 bool
 aot_create_call_stack(struct WASMExecEnv *exec_env)
 {
     AOTModuleInstance *module_inst = (AOTModuleInstance *)exec_env->module_inst;
-    AOTModule *module = (AOTModule *)module_inst->module;
+    AOTModule *module = module_inst ? (AOTModule *)module_inst->module : NULL;
+    if (module && (module->feature_flags & WASM_FEATURE_FRAME_POINTER)
+        && module_inst->frames) {
+        bool has_frames;
+        exception_lock(module_inst);
+        has_frames = bh_vector_size(module_inst->frames) > 0;
+        exception_unlock(module_inst);
+        if (has_frames) {
+            return true;
+        }
+    }
+#if WASM_ENABLE_AOT_STACK_FRAME == 0
+    if (!module_inst || !module_inst->frames) {
+        return false;
+    }
+    {
+        bool has_frames;
+        exception_lock(module_inst);
+        has_frames = bh_vector_size(module_inst->frames) > 0;
+        exception_unlock(module_inst);
+        return has_frames;
+    }
+#else
     uint32 n = 0;
 
     void *top_frame = get_top_frame(exec_env);
@@ -4598,6 +4884,7 @@ aot_create_call_stack(struct WASMExecEnv *exec_env)
     }
 
     return true;
+#endif /* WASM_ENABLE_AOT_STACK_FRAME == 0 */
 }
 
 #define PRINT_OR_DUMP()                                                   \

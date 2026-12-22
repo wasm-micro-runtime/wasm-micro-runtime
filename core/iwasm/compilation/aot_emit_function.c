@@ -268,6 +268,11 @@ call_aot_invoke_native_func(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
         aot_set_last_error("llvm build call failed.");
         return false;
     }
+    if (comp_ctx->emit_frame_pointer) {
+        /* Keep the calling AOT frame on the native FP chain when a host
+           import returns a trap (e.g. Rust panic _Unwind_RaiseException). */
+        LLVMSetTailCallKind(res, LLVMTailCallKindNoTail);
+    }
 
     /* get function return value */
     if (wasm_ret_type != VALUE_TYPE_VOID) {
@@ -440,6 +445,11 @@ call_aot_invoke_c_api_native(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                                6, "call"))) {
         aot_set_last_error("LLVM build call failed.");
         goto fail;
+    }
+    if (comp_ctx->emit_frame_pointer) {
+        /* Keep the calling AOT frame on the native FP chain when a C-API host
+           import traps (including when check_call_return is omitted). */
+        LLVMSetTailCallKind(res, LLVMTailCallKindNoTail);
     }
 
     /* Check whether exception was thrown when executing the function */
@@ -2042,6 +2052,11 @@ call_aot_call_indirect_func(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                                func_param_values, 5, "res"))) {
         aot_set_last_error("llvm build call failed.");
         return false;
+    }
+    if (comp_ctx->emit_frame_pointer) {
+        /* Keep the calling AOT frame on the native FP chain across
+           aot_call_indirect traps (including when check_call_return is omitted). */
+        LLVMSetTailCallKind(res, LLVMTailCallKindNoTail);
     }
 
     /* get function result values */

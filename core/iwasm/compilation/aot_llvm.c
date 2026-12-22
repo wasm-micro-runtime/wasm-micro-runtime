@@ -719,10 +719,13 @@ aot_add_llvm_func(AOTCompContext *comp_ctx, LLVMModuleRef module,
                                 attr_no_jump_tables);
     }
 
-    /* spread fp.all to every function */
+    /* spread frame-pointer attribute to every function */
     if (comp_ctx->emit_frame_pointer) {
         const char *key = "frame-pointer";
-        const char *val = "all";
+        const char *val =
+            (comp_ctx->emit_frame_pointer == AOT_FRAME_POINTER_NON_LEAF)
+                ? "non-leaf"
+                : "all";
         LLVMAttributeRef no_omit_fp = LLVMCreateStringAttribute(
             comp_ctx->context, key, (unsigned)strlen(key), val,
             (unsigned)strlen(val));
@@ -731,6 +734,10 @@ aot_add_llvm_func(AOTCompContext *comp_ctx, LLVMModuleRef module,
             goto fail;
         }
         LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, no_omit_fp);
+        if (need_precheck && precheck_func) {
+            LLVMAddAttributeAtIndex(precheck_func, LLVMAttributeFunctionIndex,
+                                    no_omit_fp);
+        }
     }
 
     if (need_precheck) {
@@ -1892,6 +1899,23 @@ aot_create_func_context(const AOTCompData *comp_data, AOTCompContext *comp_ctx,
 
 #if WASM_ENABLE_DEBUG_AOT != 0
     func_ctx->debug_func = dwarf_gen_func_info(comp_ctx, func_ctx);
+#else
+    if (comp_ctx->pcmap_file && comp_ctx->debug_builder
+        && comp_ctx->debug_file && comp_ctx->pcmap_subroutine_type) {
+        char fname[32];
+        int flen = snprintf(fname, sizeof(fname), "aot_func#%u", func_index);
+        if (flen > 0) {
+            func_ctx->debug_func = LLVMDIBuilderCreateFunction(
+                comp_ctx->debug_builder, comp_ctx->debug_file, fname,
+                (size_t)flen, fname, (size_t)flen, comp_ctx->debug_file, 0,
+                comp_ctx->pcmap_subroutine_type, /*IsLocalToUnit=*/false,
+                /*IsDefinition=*/true, /*ScopeLine=*/0, LLVMDIFlagZero,
+                /*IsOptimized=*/comp_ctx->optimize);
+            if (func_ctx->debug_func) {
+                LLVMSetSubprogram(func_ctx->func, func_ctx->debug_func);
+            }
+        }
+    }
 #endif
 
     aot_block_stack_push(&func_ctx->block_stack, aot_block);
@@ -2702,18 +2726,25 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
     LLVMSetIsNewDbgInfoFormat(comp_ctx->module, true);
 #endif
 
+    comp_ctx->emit_frame_pointer = option->emit_frame_pointer;
+    comp_ctx->pcmap_file = option->pcmap_file;
 #if WASM_ENABLE_LINUX_PERF != 0
-    if (wasm_runtime_get_linux_perf()) {
-        /* FramePointerKind.All */
-        LLVMMetadataRef val =
-            LLVMValueAsMetadata(LLVMConstInt(LLVMInt32Type(), 2, false));
+    if (wasm_runtime_get_linux_perf() && !comp_ctx->emit_frame_pointer) {
+        comp_ctx->emit_frame_pointer = AOT_FRAME_POINTER_ALL;
+    }
+#endif
+    if (comp_ctx->emit_frame_pointer) {
+        /* FramePointerKind: 1 = NonLeaf, 2 = All */
+        unsigned fp_kind =
+            (comp_ctx->emit_frame_pointer == AOT_FRAME_POINTER_NON_LEAF) ? 1
+                                                                         : 2;
+        LLVMMetadataRef val = LLVMValueAsMetadata(
+            LLVMConstInt(LLVMInt32TypeInContext(comp_ctx->context), fp_kind,
+                         false));
         const char *key = "frame-pointer";
         LLVMAddModuleFlag(comp_ctx->module, LLVMModuleFlagBehaviorWarning, key,
                           strlen(key), val);
-
-        comp_ctx->emit_frame_pointer = true;
     }
-#endif
 
     if (BH_LIST_ERROR == bh_list_init(&comp_ctx->native_symbols)) {
         goto fail;
@@ -2739,6 +2770,41 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
     if (!comp_ctx->debug_comp_unit) {
         aot_set_last_error("dwarf generate compile unit info failed");
         goto fail;
+    }
+#else
+    if (comp_ctx->pcmap_file) {
+        LLVMMetadataRef dwarf_ver = LLVMValueAsMetadata(
+            LLVMConstInt(LLVMInt32TypeInContext(comp_ctx->context), 4, false));
+        LLVMMetadataRef dbg_ver = LLVMValueAsMetadata(LLVMConstInt(
+            LLVMInt32TypeInContext(comp_ctx->context),
+            LLVMDebugMetadataVersion(), false));
+        LLVMAddModuleFlag(comp_ctx->module, LLVMModuleFlagBehaviorWarning,
+                          "Dwarf Version", strlen("Dwarf Version"), dwarf_ver);
+        LLVMAddModuleFlag(comp_ctx->module, LLVMModuleFlagBehaviorWarning,
+                          "Debug Info Version", strlen("Debug Info Version"),
+                          dbg_ver);
+        if (!(comp_ctx->debug_builder =
+                  LLVMCreateDIBuilder(comp_ctx->module))) {
+            aot_set_last_error("create LLVM DIBuilder for pcmap failed.");
+            goto fail;
+        }
+        comp_ctx->debug_file = LLVMDIBuilderCreateFile(
+            comp_ctx->debug_builder, "module.wasm", strlen("module.wasm"), ".",
+            1);
+        comp_ctx->debug_comp_unit = LLVMDIBuilderCreateCompileUnit(
+            comp_ctx->debug_builder, LLVMDWARFSourceLanguageC,
+            comp_ctx->debug_file, "wamrc", strlen("wamrc"),
+            /*isOptimized=*/true, "", 0, 0, "", 0,
+            LLVMDWARFEmissionLineTablesOnly, 0, /*SplitDebugInlining=*/false,
+            /*DebugInfoForProfiling=*/false, "", 0, "", 0);
+        comp_ctx->pcmap_subroutine_type = LLVMDIBuilderCreateSubroutineType(
+            comp_ctx->debug_builder, comp_ctx->debug_file, NULL, 0,
+            LLVMDIFlagZero);
+        if (!comp_ctx->debug_file || !comp_ctx->debug_comp_unit
+            || !comp_ctx->pcmap_subroutine_type) {
+            aot_set_last_error("create LLVM DI metadata for pcmap failed.");
+            goto fail;
+        }
     }
 #endif
 
@@ -3524,10 +3590,8 @@ aot_destroy_comp_context(AOTCompContext *comp_ctx)
     if (comp_ctx->builder)
         LLVMDisposeBuilder(comp_ctx->builder);
 
-#if WASM_ENABLE_DEBUG_AOT != 0
     if (comp_ctx->debug_builder)
         LLVMDisposeDIBuilder(comp_ctx->debug_builder);
-#endif
 
     if (comp_ctx->orc_thread_safe_context)
         LLVMOrcDisposeThreadSafeContext(comp_ctx->orc_thread_safe_context);

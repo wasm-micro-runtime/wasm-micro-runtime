@@ -162,6 +162,14 @@ typedef struct WASMExecEnv {
     uint32 max_wasm_stack_used;
 #endif
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+    /* Native frame pointer and owning thread captured at aot_call_function
+       entry to bound trap-time native FP stack unwinding for
+       WASM_FEATURE_FRAME_POINTER. */
+    void *aot_entry_fp;
+    korp_tid aot_entry_thread;
+#endif
+
     /* The WASM stack size */
     uint32 wasm_stack_size;
 

@@ -1026,6 +1026,9 @@ aot_compile_func(AOTCompContext *comp_ctx, uint32 func_index)
     LLVMPositionBuilderAtEnd(
         comp_ctx->builder,
         func_ctx->block_stack.block_list_head->llvm_entry_block);
+    /* Clear any debug location left on the shared builder by the previous
+       function so prologue IR never inherits a foreign DISubprogram scope. */
+    LLVMSetCurrentDebugLocation2(comp_ctx->builder, NULL);
 
     if (comp_ctx->aux_stack_frame_type
         && comp_ctx->call_stack_features.frame_per_function) {
@@ -1056,6 +1059,20 @@ aot_compile_func(AOTCompContext *comp_ctx, uint32 func_index)
             (frame_ip - 1) - comp_ctx->comp_data->wasm_module->buf_code);
         if (location != NULL) {
             LLVMSetCurrentDebugLocation2(comp_ctx->builder, location);
+        }
+#else
+        if (comp_ctx->pcmap_file && func_ctx->debug_func) {
+            const WASMModule *wasm_mod = comp_ctx->comp_data->wasm_module;
+            unsigned wasm_off = 0;
+            if (wasm_mod && wasm_mod->load_addr
+                && (frame_ip - 1) >= wasm_mod->load_addr) {
+                wasm_off = (unsigned)((frame_ip - 1) - wasm_mod->load_addr);
+            }
+            LLVMMetadataRef loc = LLVMDIBuilderCreateDebugLocation(
+                comp_ctx->context, wasm_off, 0, func_ctx->debug_func, NULL);
+            if (loc != NULL) {
+                LLVMSetCurrentDebugLocation2(comp_ctx->builder, loc);
+            }
         }
 #endif
 
@@ -4034,9 +4051,9 @@ aot_compile_wasm(AOTCompContext *comp_ctx)
         }
     }
 
-#if WASM_ENABLE_DEBUG_AOT != 0
-    LLVMDIBuilderFinalize(comp_ctx->debug_builder);
-#endif
+    if (comp_ctx->debug_builder) {
+        LLVMDIBuilderFinalize(comp_ctx->debug_builder);
+    }
 
     /* Disable LLVM module verification for jit mode to speedup
        the compilation process */

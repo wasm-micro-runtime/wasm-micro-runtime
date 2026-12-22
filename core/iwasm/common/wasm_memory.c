@@ -1119,6 +1119,9 @@ wasm_runtime_get_mem_alloc_info(mem_alloc_info_t *mem_alloc_info)
     return false;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_validate_app_addr(WASMModuleInstanceCommon *module_inst_comm,
                                uint64 app_offset, uint64 size)
@@ -1170,6 +1173,9 @@ fail:
     return false;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_validate_app_str_addr(WASMModuleInstanceCommon *module_inst_comm,
                                    uint64 app_str_offset)
@@ -1237,6 +1243,9 @@ fail:
     return false;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_runtime_validate_native_addr(WASMModuleInstanceCommon *module_inst_comm,
                                   void *native_ptr, uint64 size)
@@ -1453,6 +1462,9 @@ wasm_runtime_get_native_addr_range(WASMModuleInstanceCommon *module_inst_comm,
     return false;
 }
 
+#if WASM_ENABLE_AOT != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
+AOT_NATIVE_FP_TARGET_ATTR
+#endif
 bool
 wasm_check_app_addr_and_convert(WASMModuleInstance *module_inst, bool is_str,
                                 uint64 app_buf_addr, uint64 app_buf_size,
