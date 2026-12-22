@@ -163,6 +163,7 @@ endif()
 if(WAMR_BUILD_TARGET STREQUAL "X86_64" OR
    WAMR_BUILD_TARGET STREQUAL "AARCH64")
   add_subdirectory(aot-stack-frame)
+  add_subdirectory(aot-tiny-frame)
 
   # should enable 32-bit llvm when X86_32
   add_subdirectory(aot)
