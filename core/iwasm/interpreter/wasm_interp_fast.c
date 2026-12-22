@@ -864,7 +864,8 @@ trunc_f64_to_int(WASMModuleInstance *module, uint8 *frame_ip, uint32 *frame_lp,
 static bool
 copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
 #if WASM_ENABLE_GC != 0
-                  uint8 *frame_ref,
+                  uint8 *frame_ref, uint32 local_cell_num, uint16 clear_start,
+                  uint16 clear_count,
 #endif
                   uint32 total_cell_num, const uint8 *cells,
                   const int16 *src_offsets, const uint16 *dst_offsets)
@@ -880,7 +881,7 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
     int16 src, buf_index = 0;
     uint16 dst;
 #if WASM_ENABLE_GC != 0
-    uint8 ref_buf[4];
+    uint8 ref_buf[16];
     uint8 *tmp_ref_buf = ref_buf;
 #endif
 
@@ -912,22 +913,56 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
         if (cell == 1) {
             tmp_buf[buf_index] = frame_lp[src];
 #if WASM_ENABLE_GC != 0
-            tmp_ref_buf[buf_index] = frame_ref[src];
-            frame_ref[src] = 0;
+            if (src >= 0) {
+                tmp_ref_buf[buf_index] = frame_ref[src];
+                if ((unsigned)src >= local_cell_num)
+                    frame_ref[src] = 0;
+            }
+            else {
+                tmp_ref_buf[buf_index] = 0;
+            }
+#endif
+        }
+        else if (cell == 2) {
+            tmp_buf[buf_index] = frame_lp[src];
+            tmp_buf[buf_index + 1] = frame_lp[src + 1];
+#if WASM_ENABLE_GC != 0
+            if (src >= 0) {
+                tmp_ref_buf[buf_index] = frame_ref[src];
+                tmp_ref_buf[buf_index + 1] = frame_ref[src + 1];
+                if ((unsigned)src >= local_cell_num) {
+                    frame_ref[src] = 0;
+                    frame_ref[src + 1] = 0;
+                }
+            }
+            else {
+                tmp_ref_buf[buf_index] = 0;
+                tmp_ref_buf[buf_index + 1] = 0;
+            }
 #endif
         }
         else {
             tmp_buf[buf_index] = frame_lp[src];
             tmp_buf[buf_index + 1] = frame_lp[src + 1];
+            tmp_buf[buf_index + 2] = frame_lp[src + 2];
+            tmp_buf[buf_index + 3] = frame_lp[src + 3];
 #if WASM_ENABLE_GC != 0
-            tmp_ref_buf[buf_index] = frame_ref[src];
-            tmp_ref_buf[buf_index + 1] = frame_ref[src + 1];
-            frame_ref[src] = 0;
-            frame_ref[src + 1] = 0;
+            tmp_ref_buf[buf_index] = 0;
+            tmp_ref_buf[buf_index + 1] = 0;
+            tmp_ref_buf[buf_index + 2] = 0;
+            tmp_ref_buf[buf_index + 3] = 0;
 #endif
         }
         buf_index += cell;
     }
+
+#if WASM_ENABLE_GC != 0
+    /* Clear unwound dynamic stack slots after reading src and before writing
+     * dst */
+    if (clear_count > 0) {
+        memset(frame_ref + clear_start, 0, clear_count);
+    }
+#endif
 
     /* 2) Copy values from tmp buf to dest */
     buf_index = 0;
@@ -940,12 +975,24 @@ copy_stack_values(WASMModuleInstance *module, uint32 *frame_lp, uint32 arity,
             frame_ref[dst] = tmp_ref_buf[buf_index];
 #endif
         }
-        else {
+        else if (cell == 2) {
             frame_lp[dst] = tmp_buf[buf_index];
             frame_lp[dst + 1] = tmp_buf[buf_index + 1];
 #if WASM_ENABLE_GC != 0
             frame_ref[dst] = tmp_ref_buf[buf_index];
             frame_ref[dst + 1] = tmp_ref_buf[buf_index + 1];
+#endif
+        }
+        else {
+            frame_lp[dst] = tmp_buf[buf_index];
+            frame_lp[dst + 1] = tmp_buf[buf_index + 1];
+            frame_lp[dst + 2] = tmp_buf[buf_index + 2];
+            frame_lp[dst + 3] = tmp_buf[buf_index + 3];
+#if WASM_ENABLE_GC != 0
+            frame_ref[dst] = 0;
+            frame_ref[dst + 1] = 0;
+            frame_ref[dst + 2] = 0;
+            frame_ref[dst + 3] = 0;
 #endif
         }
         buf_index += cell;
@@ -968,73 +1015,90 @@ fail:
 }
 
 #if WASM_ENABLE_GC != 0
-#define RECOVER_BR_INFO()                                                  \
-    do {                                                                   \
-        uint32 arity;                                                      \
-        /* read arity */                                                   \
-        arity = read_uint32(frame_ip);                                     \
-        if (arity) {                                                       \
-            uint32 total_cell;                                             \
-            uint16 *dst_offsets = NULL;                                    \
-            uint8 *cells;                                                  \
-            int16 *src_offsets = NULL;                                     \
-            /* read total cell num */                                      \
-            total_cell = read_uint32(frame_ip);                            \
-            /* cells */                                                    \
-            cells = (uint8 *)frame_ip;                                     \
-            frame_ip += arity * CELL_SIZE;                                 \
-            /* src offsets */                                              \
-            src_offsets = (int16 *)frame_ip;                               \
-            frame_ip += arity * sizeof(int16);                             \
-            /* dst offsets */                                              \
-            dst_offsets = (uint16 *)frame_ip;                              \
-            frame_ip += arity * sizeof(uint16);                            \
-            if (arity == 1) {                                              \
-                if (cells[0] == 1) {                                       \
-                    frame_lp[dst_offsets[0]] = frame_lp[src_offsets[0]];   \
-                    /* Ignore constants because they are not reference */  \
-                    if (src_offsets[0] >= 0) {                             \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0]));       \
-                        SET_FRAME_REF(dst_offsets[0]);                     \
-                    }                                                      \
-                }                                                          \
-                else if (cells[0] == 2) {                                  \
-                    int64 tmp_i64 =                                        \
-                        GET_I64_FROM_ADDR(frame_lp + src_offsets[0]);      \
-                    PUT_I64_TO_ADDR(frame_lp + dst_offsets[0], tmp_i64);   \
-                    /* Ignore constants because they are not reference */  \
-                    if (src_offsets[0] >= 0) {                             \
-                        CLEAR_FRAME_REF((unsigned)src_offsets[0]);         \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 1));   \
-                        SET_FRAME_REF((unsigned)dst_offsets[0]);           \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 1));     \
-                    }                                                      \
-                }                                                          \
-                else if (cells[0] == 4) {                                  \
-                    V128 tmp_v128 =                                        \
-                        GET_V128_FROM_ADDR(frame_lp + src_offsets[0]);     \
-                    PUT_V128_TO_ADDR(frame_lp + dst_offsets[0], tmp_v128); \
-                    /* Ignore constants because they are not reference */  \
-                    if (src_offsets[0] >= 0) {                             \
-                        CLEAR_FRAME_REF((unsigned)src_offsets[0]);         \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 1));   \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 2));   \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 3));   \
-                        SET_FRAME_REF((unsigned)dst_offsets[0]);           \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 1));     \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 2));     \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 3));     \
-                    }                                                      \
-                }                                                          \
-            }                                                              \
-            else {                                                         \
-                if (!copy_stack_values(module, frame_lp, arity, frame_ref, \
-                                       total_cell, cells, src_offsets,     \
-                                       dst_offsets))                       \
-                    goto got_exception;                                    \
-            }                                                              \
-        }                                                                  \
-        frame_ip = (uint8 *)LOAD_PTR(frame_ip);                            \
+#define RECOVER_BR_INFO()                                                   \
+    do {                                                                    \
+        uint32 arity;                                                       \
+        uint32 total_cell = 0;                                              \
+        uint16 *dst_offsets = NULL;                                         \
+        uint8 *cells = NULL;                                                \
+        int16 *src_offsets = NULL;                                          \
+        uint16 clear_start, clear_count;                                    \
+        /* read arity */                                                    \
+        arity = read_uint32(frame_ip);                                      \
+        if (arity) {                                                        \
+            /* read total cell num */                                       \
+            total_cell = read_uint32(frame_ip);                             \
+            /* cells */                                                     \
+            cells = (uint8 *)frame_ip;                                      \
+            frame_ip += arity * CELL_SIZE;                                  \
+            /* src offsets */                                               \
+            src_offsets = (int16 *)frame_ip;                                \
+            frame_ip += arity * sizeof(int16);                              \
+            /* dst offsets */                                               \
+            dst_offsets = (uint16 *)frame_ip;                               \
+            frame_ip += arity * sizeof(uint16);                             \
+        }                                                                   \
+        /* read dynamic frame_ref clear range */                            \
+        clear_start = (uint16)GET_OFFSET();                                 \
+        clear_count = (uint16)GET_OFFSET();                                 \
+        if (arity == 0) {                                                   \
+            if (clear_count > 0) {                                          \
+                memset(frame_ref + clear_start, 0, clear_count);            \
+            }                                                               \
+        }                                                                   \
+        else if (arity == 1) {                                              \
+            if (cells[0] == 1) {                                            \
+                uint32 tmp_val = frame_lp[src_offsets[0]];                  \
+                uint8 is_ref =                                              \
+                    (src_offsets[0] >= 0) ? frame_ref[src_offsets[0]] : 0;  \
+                if (src_offsets[0] >= 0                                     \
+                    && (unsigned)src_offsets[0] >= local_cell_num) {        \
+                    frame_ref[src_offsets[0]] = 0;                          \
+                }                                                           \
+                if (clear_count > 0) {                                      \
+                    memset(frame_ref + clear_start, 0, clear_count);        \
+                }                                                           \
+                frame_lp[dst_offsets[0]] = tmp_val;                         \
+                frame_ref[dst_offsets[0]] = is_ref;                         \
+            }                                                               \
+            else if (cells[0] == 2) {                                       \
+                int64 tmp_i64 =                                             \
+                    GET_I64_FROM_ADDR(frame_lp + src_offsets[0]);           \
+                uint8 is_ref0 =                                             \
+                    (src_offsets[0] >= 0) ? frame_ref[src_offsets[0]] : 0;  \
+                uint8 is_ref1 = (src_offsets[0] >= 0)                       \
+                                    ? frame_ref[src_offsets[0] + 1]         \
+                                    : 0;                                    \
+                if (src_offsets[0] >= 0                                     \
+                    && (unsigned)src_offsets[0] >= local_cell_num) {        \
+                    frame_ref[src_offsets[0]] = 0;                          \
+                    frame_ref[src_offsets[0] + 1] = 0;                      \
+                }                                                           \
+                if (clear_count > 0) {                                      \
+                    memset(frame_ref + clear_start, 0, clear_count);        \
+                }                                                           \
+                PUT_I64_TO_ADDR(frame_lp + dst_offsets[0], tmp_i64);        \
+                frame_ref[dst_offsets[0]] = is_ref0;                        \
+                frame_ref[dst_offsets[0] + 1] = is_ref1;                    \
+            }                                                               \
+            else if (cells[0] == 4) {                                       \
+                V128 tmp_v128 =                                             \
+                    GET_V128_FROM_ADDR(frame_lp + src_offsets[0]);          \
+                if (clear_count > 0) {                                      \
+                    memset(frame_ref + clear_start, 0, clear_count);        \
+                }                                                           \
+                PUT_V128_TO_ADDR(frame_lp + dst_offsets[0], tmp_v128);      \
+                memset(frame_ref + dst_offsets[0], 0, 4);                   \
+            }                                                               \
+        }                                                                   \
+        else {                                                              \
+            if (!copy_stack_values(module, frame_lp, arity, frame_ref,      \
+                                   local_cell_num, clear_start,             \
+                                   clear_count, total_cell, cells,          \
+                                   src_offsets, dst_offsets))               \
+                goto got_exception;                                         \
+        }                                                                   \
+        frame_ip = (uint8 *)LOAD_PTR(frame_ip);                             \
     } while (0)
 #else
 #define RECOVER_BR_INFO()                                                   \
@@ -1082,6 +1146,24 @@ fail:
     } while (0)
 #endif
 
+#if WASM_ENABLE_GC != 0
+#define SKIP_BR_INFO()                                                        \
+    do {                                                                      \
+        uint32 arity;                                                         \
+        /* read and skip arity */                                             \
+        arity = read_uint32(frame_ip);                                        \
+        if (arity) {                                                          \
+            /* skip total cell num */                                         \
+            frame_ip += sizeof(uint32);                                       \
+            /* skip cells, src offsets and dst offsets */                     \
+            frame_ip += (CELL_SIZE + sizeof(int16) + sizeof(uint16)) * arity; \
+        }                                                                     \
+        /* skip clear_start and clear_count */                                \
+        frame_ip += sizeof(uint16) * 2;                                       \
+        /* skip target address */                                             \
+        frame_ip += sizeof(uint8 *);                                          \
+    } while (0)
+#else
 #define SKIP_BR_INFO()                                                        \
     do {                                                                      \
         uint32 arity;                                                         \
@@ -1096,6 +1178,7 @@ fail:
         /* skip target address */                                             \
         frame_ip += sizeof(uint8 *);                                          \
     } while (0)
+#endif
 
 static inline int32
 sign_ext_8_32(int8 val)
@@ -1280,15 +1363,20 @@ wasm_interp_call_func_native(WASMModuleInstance *module_inst,
 
 #if WASM_ENABLE_GC != 0
     func_type = cur_func->u.func_import->func_type;
-    if (func_type->result_count
-        && wasm_is_type_reftype(func_type->types[cur_func->param_count])
-        && !wasm_is_reftype_i31ref(func_type->types[cur_func->param_count])) {
+    if (func_type->result_count) {
         frame_ref = prev_frame->frame_ref + prev_frame->ret_offset;
+        if (wasm_is_type_reftype(func_type->types[cur_func->param_count])
+            && !wasm_is_reftype_i31ref(
+                func_type->types[cur_func->param_count])) {
 #if UINTPTR_MAX == UINT64_MAX
-        *frame_ref = *(frame_ref + 1) = 1;
+            *frame_ref = *(frame_ref + 1) = 1;
 #else
-        *frame_ref = 1;
+            *frame_ref = 1;
 #endif
+        }
+        else if (cur_func->ret_cell_num > 0) {
+            memset(frame_ref, 0, cur_func->ret_cell_num);
+        }
     }
 #endif
 
@@ -1689,6 +1777,10 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     br_item_size +=
                         (CELL_SIZE + sizeof(int16) + sizeof(uint16)) * arity;
                 }
+#if WASM_ENABLE_GC != 0
+                /* clear_start and clear_count */
+                br_item_size += sizeof(uint16) * 2;
+#endif
                 /* target address */
                 br_item_size += sizeof(uint8 *);
 
@@ -1720,11 +1812,18 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         || ret_types[ret_idx] == VALUE_TYPE_F64) {
                         PUT_I64_TO_ADDR(prev_frame->lp + ret_offset,
                                         GET_OPERAND(uint64, I64, off));
+#if WASM_ENABLE_GC != 0
+                        *(prev_frame->frame_ref + ret_offset) = 0;
+                        *(prev_frame->frame_ref + ret_offset + 1) = 0;
+#endif
                         ret_offset += 2;
                     }
                     else if (ret_types[ret_idx] == VALUE_TYPE_V128) {
                         PUT_V128_TO_ADDR(prev_frame->lp + ret_offset,
                                          GET_OPERAND_V128(off));
+#if WASM_ENABLE_GC != 0
+                        memset(prev_frame->frame_ref + ret_offset, 0, 4);
+#endif
                         ret_offset += 4;
                     }
 #if WASM_ENABLE_GC != 0
@@ -1737,12 +1836,21 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             *(prev_frame->frame_ref + ret_offset + 1) = 1;
 #endif
                         }
+                        else {
+                            *(prev_frame->frame_ref + ret_offset) = 0;
+#if UINTPTR_MAX == UINT64_MAX
+                            *(prev_frame->frame_ref + ret_offset + 1) = 0;
+#endif
+                        }
                         ret_offset += REF_CELL_NUM;
                     }
 #endif
                     else {
                         prev_frame->lp[ret_offset] =
                             GET_OPERAND(uint32, I32, off);
+#if WASM_ENABLE_GC != 0
+                        *(prev_frame->frame_ref + ret_offset) = 0;
+#endif
                         ret_offset++;
                     }
                 }
@@ -1852,6 +1960,17 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
 
             /* parametric instructions */
+#if WASM_ENABLE_GC != 0
+            HANDLE_OP(WASM_OP_DROP)
+            {
+                opnd_off = GET_OFFSET();
+                if (opnd_off >= 0) {
+                    CLEAR_FRAME_REF((unsigned)opnd_off);
+                }
+                HANDLE_OP_END();
+            }
+#endif
+
             HANDLE_OP(WASM_OP_SELECT)
             {
                 cond = frame_lp[GET_OFFSET()];
@@ -1867,6 +1986,10 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     if (addr_ret != addr2)
                         frame_lp[addr_ret] = frame_lp[addr2];
                 }
+#if WASM_ENABLE_GC != 0
+                if (addr_ret >= 0 && (unsigned)addr_ret >= local_cell_num)
+                    frame_ref[addr_ret] = 0;
+#endif
                 HANDLE_OP_END();
             }
 
@@ -1887,6 +2010,12 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         PUT_I64_TO_ADDR(frame_lp + addr_ret,
                                         GET_I64_FROM_ADDR(frame_lp + addr2));
                 }
+#if WASM_ENABLE_GC != 0
+                if (addr_ret >= 0 && (unsigned)addr_ret >= local_cell_num) {
+                    frame_ref[addr_ret] = 0;
+                    frame_ref[addr_ret + 1] = 0;
+                }
+#endif
                 HANDLE_OP_END();
             }
 #if WASM_ENABLE_SIMDE != 0
@@ -1907,6 +2036,11 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         PUT_V128_TO_ADDR(frame_lp + addr_ret,
                                          GET_V128_FROM_ADDR(frame_lp + addr2));
                 }
+#if WASM_ENABLE_GC != 0
+                if (addr_ret >= 0 && (unsigned)addr_ret >= local_cell_num) {
+                    memset(frame_ref + addr_ret, 0, 4);
+                }
+#endif
                 HANDLE_OP_END();
             }
 #endif
@@ -1931,16 +2065,22 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 }
                 {
                     uint8 orig_ref = 0;
+                    int16 selected = (!cond) ? addr1 : addr2;
                     /* Ignore constants because they are not reference */
+                    if (selected >= 0) {
+                        orig_ref = *FRAME_REF(selected);
+                    }
                     if (addr1 >= 0) {
-                        orig_ref = *FRAME_REF(addr1);
-                        CLEAR_FRAME_REF(addr1);
+                        CLEAR_FRAME_REF((unsigned)addr1);
                     }
                     if (addr2 >= 0) {
-                        CLEAR_FRAME_REF(addr2);
+                        CLEAR_FRAME_REF((unsigned)addr2);
                     }
                     if (orig_ref) {
                         SET_FRAME_REF(addr_ret);
+                    }
+                    else {
+                        CLEAR_FRAME_REF((unsigned)addr_ret);
                     }
                 }
 
@@ -2299,9 +2439,14 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         else
                             array_len = read_uint32(frame_ip);
 
+                        int16 elem_ref_off = -1;
+
                         if (opcode == WASM_OP_ARRAY_NEW) {
                             if (wasm_is_type_reftype(array_type->elem_type)) {
-                                array_elem.gc_obj = POP_REF();
+                                /* Keep elem rooted across wasm_array_obj_new */
+                                elem_ref_off = GET_OFFSET();
+                                array_elem.gc_obj =
+                                    GET_REF_FROM_ADDR(frame_lp + elem_ref_off);
                             }
                             else if (array_type->elem_type == VALUE_TYPE_I32
                                      || array_type->elem_type == VALUE_TYPE_F32
@@ -2318,6 +2463,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         SYNC_ALL_TO_FRAME();
                         array_obj = wasm_array_obj_new(exec_env, rtt_type,
                                                        array_len, &array_elem);
+                        if (elem_ref_off >= 0) {
+                            CLEAR_FRAME_REF((unsigned)elem_ref_off);
+                        }
                         if (!array_obj) {
                             wasm_set_exception(module,
                                                "create array object failed");
@@ -2720,6 +2868,19 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         opnd_off_br = GET_OFFSET();
                         gc_obj = GET_REF_FROM_ADDR(frame_lp + opnd_off);
                         PUT_REF_TO_ADDR(frame_lp + opnd_off_br, gc_obj);
+                        {
+                            uint8 is_ref =
+                                (opnd_off >= 0) ? *FRAME_REF(opnd_off) : 0;
+                            if (opnd_off >= 0) {
+                                CLEAR_FRAME_REF((unsigned)opnd_off);
+                            }
+                            if (is_ref && heap_type != HEAP_TYPE_I31) {
+                                SET_FRAME_REF(opnd_off_br);
+                            }
+                            else {
+                                CLEAR_FRAME_REF((unsigned)opnd_off_br);
+                            }
+                        }
 
                         if (!gc_obj) {
                             /*
@@ -2739,10 +2900,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                 || ((opcode == WASM_OP_BR_ON_CAST_FAIL)
                                     && ((castflags == 0)
                                         || (castflags == 1)))) {
-                                CLEAR_FRAME_REF(opnd_off);
-                                if (!wasm_is_reftype_i31ref(heap_type)) {
-                                    SET_FRAME_REF(opnd_off_br);
-                                }
                                 goto recover_br_info;
                             }
                         }
@@ -2764,10 +2921,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             if ((castable && (opcode == WASM_OP_BR_ON_CAST))
                                 || (!castable
                                     && (opcode == WASM_OP_BR_ON_CAST_FAIL))) {
-                                CLEAR_FRAME_REF(opnd_off);
-                                if (!wasm_is_reftype_i31ref(heap_type)) {
-                                    SET_FRAME_REF(opnd_off_br);
-                                }
                                 goto recover_br_info;
                             }
                         }
@@ -2791,13 +2944,18 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     }
                     case WASM_OP_EXTERN_CONVERT_ANY:
                     {
-                        gc_obj = POP_REF();
-                        if (gc_obj == NULL_REF)
+                        opnd_off = GET_OFFSET();
+                        gc_obj = GET_REF_FROM_ADDR(frame_lp + opnd_off);
+                        if (gc_obj == NULL_REF) {
+                            CLEAR_FRAME_REF((unsigned)opnd_off);
                             PUSH_REF(NULL_REF);
+                        }
                         else {
-                            if (!(externref_obj =
-                                      wasm_internal_obj_to_externref_obj(
-                                          exec_env, gc_obj))) {
+                            SYNC_ALL_TO_FRAME();
+                            externref_obj = wasm_internal_obj_to_externref_obj(
+                                exec_env, gc_obj);
+                            CLEAR_FRAME_REF((unsigned)opnd_off);
+                            if (!externref_obj) {
                                 wasm_set_exception(
                                     module, "create externref object failed");
                                 goto got_exception;
@@ -3616,13 +3774,19 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #if WASM_ENABLE_GC == 0
                 frame_lp[addr_ret] = *(uint32 *)global_addr;
 #else
-                if (!wasm_is_type_reftype(global->type))
+                if (!wasm_is_type_reftype(global->type)) {
                     frame_lp[addr_ret] = *(uint32 *)global_addr;
+                    if (addr_ret >= 0 && (unsigned)addr_ret >= local_cell_num)
+                        frame_ref[addr_ret] = 0;
+                }
                 else {
                     PUT_REF_TO_ADDR(frame_lp + addr_ret,
                                     GET_REF_FROM_ADDR((uint32 *)global_addr));
                     if (!wasm_is_reftype_i31ref(global->type)) {
                         SET_FRAME_REF(addr_ret);
+                    }
+                    else {
+                        CLEAR_FRAME_REF((unsigned)addr_ret);
                     }
                 }
 #endif
@@ -3639,6 +3803,12 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 addr_ret = GET_OFFSET();
                 PUT_I64_TO_ADDR(frame_lp + addr_ret,
                                 GET_I64_FROM_ADDR((uint32 *)global_addr));
+#if WASM_ENABLE_GC != 0
+                if (addr_ret >= 0 && (unsigned)addr_ret >= local_cell_num) {
+                    frame_ref[addr_ret] = 0;
+                    frame_ref[addr_ret + 1] = 0;
+                }
+#endif
                 HANDLE_OP_END();
             }
 #if WASM_ENABLE_SIMDE != 0
@@ -3651,6 +3821,11 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 addr_ret = GET_OFFSET();
                 PUT_V128_TO_ADDR(frame_lp + addr_ret,
                                  GET_V128_FROM_ADDR((uint32 *)global_addr));
+#if WASM_ENABLE_GC != 0
+                if (addr_ret >= 0 && (unsigned)addr_ret >= local_cell_num) {
+                    memset(frame_ref + addr_ret, 0, 4);
+                }
+#endif
                 HANDLE_OP_END();
             }
 #endif
@@ -4946,13 +5121,17 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 frame_lp[addr2] = frame_lp[addr1];
 
 #if WASM_ENABLE_GC != 0
-                /* Ignore constants because they are not reference */
-                if (addr1 >= 0) {
-                    if (*FRAME_REF(addr1)) {
-                        CLEAR_FRAME_REF(addr1);
-                        SET_FRAME_REF(addr2);
-                    }
+#if UINTPTR_MAX == UINT64_MAX
+                /* On 64-bit, references occupy 2 cells; 1 cell is never a ref */
+                frame_ref[addr2] = 0;
+#else
+                {
+                    uint8 is_ref = (addr1 >= 0) ? frame_ref[addr1] : 0;
+                    if (addr1 >= 0)
+                        CLEAR_FRAME_REF((unsigned)addr1);
+                    frame_ref[addr2] = is_ref;
                 }
+#endif
 #endif
 
                 HANDLE_OP_END();
@@ -4967,13 +5146,20 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                 GET_I64_FROM_ADDR(frame_lp + addr1));
 
 #if WASM_ENABLE_GC != 0
-                /* Ignore constants because they are not reference */
-                if (addr1 >= 0) {
-                    if (*FRAME_REF(addr1)) {
-                        CLEAR_FRAME_REF(addr1);
-                        SET_FRAME_REF(addr2);
-                    }
+#if UINTPTR_MAX == UINT64_MAX
+                {
+                    uint8 is_ref0 = (addr1 >= 0) ? frame_ref[addr1] : 0;
+                    uint8 is_ref1 = (addr1 >= 0) ? frame_ref[addr1 + 1] : 0;
+                    if (addr1 >= 0)
+                        CLEAR_FRAME_REF((unsigned)addr1);
+                    frame_ref[addr2] = is_ref0;
+                    frame_ref[addr2 + 1] = is_ref1;
                 }
+#else
+                /* On 32-bit, references occupy 1 cell; 2 cells is never a ref */
+                frame_ref[addr2] = 0;
+                frame_ref[addr2 + 1] = 0;
+#endif
 #endif
 
                 HANDLE_OP_END();
@@ -4988,13 +5174,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                  GET_V128_FROM_ADDR(frame_lp + addr1));
 
 #if WASM_ENABLE_GC != 0
-                /* Ignore constants because they are not reference */
-                if (addr1 >= 0) {
-                    if (*FRAME_REF(addr1)) {
-                        CLEAR_FRAME_REF(addr1);
-                        SET_FRAME_REF(addr2);
-                    }
-                }
+                memset(frame_ref + addr2, 0, 4);
 #endif
 
                 HANDLE_OP_END();
@@ -5024,7 +5204,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
                 if (!copy_stack_values(module, frame_lp, values_count,
 #if WASM_ENABLE_GC != 0
-                                       frame_ref,
+                                       frame_ref, local_cell_num, 0, 0,
 #endif
                                        total_cell, cells, src_offsets,
                                        dst_offsets))
@@ -7526,7 +7706,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
         HANDLE_OP(WASM_OP_F64_LOAD)
         HANDLE_OP(EXT_OP_GET_LOCAL_FAST)
         HANDLE_OP(WASM_OP_GET_LOCAL)
+#if WASM_ENABLE_GC == 0
         HANDLE_OP(WASM_OP_DROP)
+#endif
         HANDLE_OP(WASM_OP_DROP_64)
         HANDLE_OP(WASM_OP_BLOCK)
         HANDLE_OP(WASM_OP_LOOP)
@@ -7564,13 +7746,26 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             goto got_exception;
         }
         for (i = 0; i < cur_func->param_count; i++) {
-            if (cur_func->param_types[i] == VALUE_TYPE_I64
-                || cur_func->param_types[i] == VALUE_TYPE_F64) {
+            if (cur_func->param_types[i] == VALUE_TYPE_V128) {
+                PUT_V128_TO_ADDR(
+                    lp, GET_OPERAND_V128(2 * (cur_func->param_count - i - 1)));
+                lp += 4;
+            }
+            else if (cur_func->param_types[i] == VALUE_TYPE_I64
+                     || cur_func->param_types[i] == VALUE_TYPE_F64) {
                 PUT_I64_TO_ADDR(
                     lp, GET_OPERAND(uint64, I64,
                                     2 * (cur_func->param_count - i - 1)));
                 lp += 2;
             }
+#if WASM_ENABLE_GC != 0
+            else if (wasm_is_type_reftype(cur_func->param_types[i])) {
+                PUT_REF_TO_ADDR(
+                    lp, GET_OPERAND(void *, REF,
+                                    2 * (cur_func->param_count - i - 1)));
+                lp += REF_CELL_NUM;
+            }
+#endif
             else {
                 *lp = GET_OPERAND(uint32, I32,
                                   (2 * (cur_func->param_count - i - 1)));

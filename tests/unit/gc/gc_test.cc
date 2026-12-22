@@ -163,3 +163,76 @@ TEST_F(WasmGCTest, Test_gc_init_expr_default_nonzero_type_idx)
     wasm_runtime_deinstantiate(module_inst);
     wasm_runtime_unload(module);
 }
+
+TEST_F(WasmGCTest, Test_gc_fast_interp_rootset)
+{
+    ASSERT_TRUE(load_wasm_file("gc_fast_interp_rootset.wasm"));
+    /* Use a small heap (4096 bytes) so allocations reliably trigger GC. */
+    module_inst = wasm_runtime_instantiate(module, 8192, 4096, error_buf,
+                                           sizeof(error_buf));
+    ASSERT_NE(module_inst, nullptr) << error_buf;
+
+    exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(exec_env, nullptr);
+
+    auto call_i32_1 = [&](const char *name, int32 arg) -> int32 {
+        uint32 argv[1] = { (uint32)arg };
+        func_inst = wasm_runtime_lookup_function(module_inst, name);
+        EXPECT_NE(func_inst, nullptr) << name;
+        EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 1, argv))
+            << name << ": " << wasm_runtime_get_exception(module_inst);
+        return (int32)argv[0];
+    };
+
+    auto call_i32_0 = [&](const char *name) -> int32 {
+        uint32 argv[1] = { 0 };
+        func_inst = wasm_runtime_lookup_function(module_inst, name);
+        EXPECT_NE(func_inst, nullptr) << name;
+        EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, argv))
+            << name << ": " << wasm_runtime_get_exception(module_inst);
+        return (int32)argv[0];
+    };
+
+    /* sum(0..199) = 19900 */
+    const int32 expected_gc_sum = 19900;
+
+    EXPECT_EQ(call_i32_1("br_i32_result_then_gc", 0), expected_gc_sum - 58);
+
+    {
+        uint32 argv[2] = { 0, 0 };
+        func_inst =
+            wasm_runtime_lookup_function(module_inst, "br_i64_result_then_gc");
+        ASSERT_NE(func_inst, nullptr);
+        ASSERT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 2, argv))
+            << wasm_runtime_get_exception(module_inst);
+        int64 res = 0;
+        memcpy(&res, argv, sizeof(res));
+        EXPECT_EQ(res, 42);
+    }
+
+    EXPECT_EQ(call_i32_1("drop_ref_then_i32_gc", 0), expected_gc_sum - 58);
+    EXPECT_EQ(call_i32_1("br_unwind_ref_then_i32_gc", 0), expected_gc_sum - 58);
+    EXPECT_EQ(call_i32_0("br_multi_value_const_and_local_gc"), 777 - 58);
+
+    /* br_if (sel=0 -> inner -> +10), br_table (sel=1 -> mid -> +20, sel=2 -> outer) */
+    EXPECT_EQ(call_i32_1("br_if_and_br_table_gc", 0), -58 + 10);
+    EXPECT_EQ(call_i32_1("br_if_and_br_table_gc", 1), -57 + 20);
+    EXPECT_EQ(call_i32_1("br_if_and_br_table_gc", 2), -56);
+
+    EXPECT_EQ(call_i32_1("select_t_i31_and_struct_gc", 1), 4242);
+    EXPECT_EQ(call_i32_1("select_t_i31_and_struct_gc", 0), 7);
+
+    EXPECT_EQ(call_i32_0("br_on_cast_fallthrough_gc"), 31337);
+
+    /* sum_{i=0}^{149} (1000 + i) = 150000 + 11175 = 161175 */
+    EXPECT_EQ(call_i32_0("array_new_ref_elem_gc"), 161175);
+
+    EXPECT_EQ(call_i32_0("return_i32_reuses_ref_slot_gc"),
+              expected_gc_sum - 58);
+    EXPECT_EQ(call_i32_1("block_param_ref_unwound_gc", 0),
+              expected_gc_sum - 58);
+
+    wasm_runtime_destroy_exec_env(exec_env);
+    wasm_runtime_deinstantiate(module_inst);
+    wasm_runtime_unload(module);
+}

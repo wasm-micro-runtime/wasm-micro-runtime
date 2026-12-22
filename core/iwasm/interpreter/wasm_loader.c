@@ -1935,11 +1935,6 @@ resolve_struct_type(const uint8 **p_buf, const uint8 *buf_end,
         if (need_ref_type_map)
             ref_type_map_count++;
 
-        if (wasm_is_reftype_anyref(ref_type.ref_type)) {
-            LOG_ERROR("Not support using anyref in struct fields");
-            return false;
-        }
-
         if (wasm_is_type_reftype(ref_type.ref_type))
             ref_field_count++;
 
@@ -9912,6 +9907,9 @@ wasm_loader_emit_br_info(WASMLoaderContext *ctx, BranchBlock *frame_csp,
     int32 i;
     int16 *frame_offset = ctx->frame_offset;
     uint16 dynamic_offset;
+#if WASM_ENABLE_GC != 0
+    uint16 orig_dynamic_offset = (uint16)ctx->dynamic_offset;
+#endif
 
     /* Note: loop's arity is different from if and block. loop's arity is
      * its parameter count while if and block arity is result count.
@@ -9964,6 +9962,61 @@ wasm_loader_emit_br_info(WASMLoaderContext *ctx, BranchBlock *frame_csp,
             emit_operand(ctx, dynamic_offset);
         }
     }
+
+#if WASM_ENABLE_GC != 0
+    /* Part e2: dynamic stack frame_ref range to clear on branch unwind.
+     * Always emitted (fixed 4 bytes) so br_table item size stays uniform. */
+    {
+        uint16 max_surviving_end = (uint16)ctx->start_dynamic_offset;
+        uint16 clear_end = orig_dynamic_offset;
+        uint16 clear_start, clear_count;
+        uint32 outer_cells = frame_csp->stack_cell_num < ctx->stack_cell_num
+                                 ? frame_csp->stack_cell_num
+                                 : ctx->stack_cell_num;
+        uint32 k = 0;
+
+        /* Find the highest normal dynamic slot used by surviving outer-block
+         * stack values so we never clear a live outer-block ref. */
+        while (k < outer_cells) {
+            uint8 cur_type = ctx->frame_ref_bottom[k];
+            int16 cur_off = ctx->frame_offset_bottom[k];
+            uint32 cur_cells = (cur_type == VALUE_TYPE_V128)
+                                   ? 4
+                                   : (is_32bit_type(cur_type) ? 1 : 2);
+
+            if (cur_off >= ctx->start_dynamic_offset
+                && (ctx->p_code_compiled == NULL
+                    || cur_off < ctx->max_dynamic_offset)) {
+                if ((uint16)(cur_off + cur_cells) > max_surviving_end)
+                    max_surviving_end = (uint16)(cur_off + cur_cells);
+            }
+            k += cur_cells;
+        }
+
+        /* Also cover any discarded normal dynamic slots above outer_cells. */
+        while (k < ctx->stack_cell_num) {
+            uint8 cur_type = ctx->frame_ref_bottom[k];
+            int16 cur_off = ctx->frame_offset_bottom[k];
+            uint32 cur_cells = (cur_type == VALUE_TYPE_V128)
+                                   ? 4
+                                   : (is_32bit_type(cur_type) ? 1 : 2);
+
+            if (cur_off >= ctx->start_dynamic_offset
+                && (ctx->p_code_compiled == NULL
+                    || cur_off < ctx->max_dynamic_offset)) {
+                if ((uint16)(cur_off + cur_cells) > clear_end)
+                    clear_end = (uint16)(cur_off + cur_cells);
+            }
+            k += cur_cells;
+        }
+
+        clear_start = max_surviving_end;
+        clear_count =
+            (clear_end > clear_start) ? (uint16)(clear_end - clear_start) : 0;
+        emit_operand(ctx, (int16)clear_start);
+        emit_operand(ctx, (int16)clear_count);
+    }
+#endif
 
     /* Part f */
     if (frame_csp->label_type == LABEL_TYPE_LOOP) {
@@ -13323,8 +13376,8 @@ re_scan:
 
                 if (available_stack_cell > 0) {
 #if WASM_ENABLE_GC != 0
-                    if (wasm_is_type_multi_byte_type(
-                            *(loader_ctx->frame_ref - 1))) {
+                    uint8 drop_type = *(loader_ctx->frame_ref - 1);
+                    if (wasm_is_type_multi_byte_type(drop_type)) {
                         bh_assert((int32)(loader_ctx->reftype_map_num
                                           - cur_block->reftype_map_num)
                                   > 0);
@@ -13336,13 +13389,40 @@ re_scan:
                         loader_ctx->frame_ref--;
                         loader_ctx->stack_cell_num--;
 #if WASM_ENABLE_FAST_INTERP != 0
-                        skip_label();
                         loader_ctx->frame_offset--;
                         if ((*(loader_ctx->frame_offset)
                              > loader_ctx->start_dynamic_offset)
                             && (*(loader_ctx->frame_offset)
                                 < loader_ctx->max_dynamic_offset))
                             loader_ctx->dynamic_offset--;
+#if WASM_ENABLE_GC != 0
+                        if (wasm_is_type_reftype(drop_type)
+                            && !wasm_is_reftype_i31ref(drop_type)) {
+                            int16 drop_off = *(loader_ctx->frame_offset);
+                            bool still_ref = false;
+                            uint32 k = 0;
+
+                            while (k < loader_ctx->stack_cell_num) {
+                                uint8 cur_type =
+                                    loader_ctx->frame_ref_bottom[k];
+                                uint32 cur_cells =
+                                    (cur_type == VALUE_TYPE_V128)
+                                        ? 4
+                                        : (is_32bit_type(cur_type) ? 1 : 2);
+                                if (loader_ctx->frame_offset_bottom[k]
+                                    == drop_off) {
+                                    still_ref = true;
+                                    break;
+                                }
+                                k += cur_cells;
+                            }
+                            emit_operand(loader_ctx, still_ref ? -1 : drop_off);
+                        }
+                        else
+#endif
+                        {
+                            skip_label();
+                        }
 #endif
                     }
                     else if (is_64bit_type(*(loader_ctx->frame_ref - 1))) {
@@ -13352,13 +13432,40 @@ re_scan:
                         *(p - 1) = WASM_OP_DROP_64;
 #endif
 #if WASM_ENABLE_FAST_INTERP != 0
-                        skip_label();
                         loader_ctx->frame_offset -= 2;
                         if ((*(loader_ctx->frame_offset)
                              > loader_ctx->start_dynamic_offset)
                             && (*(loader_ctx->frame_offset)
                                 < loader_ctx->max_dynamic_offset))
                             loader_ctx->dynamic_offset -= 2;
+#if WASM_ENABLE_GC != 0
+                        if (wasm_is_type_reftype(drop_type)
+                            && !wasm_is_reftype_i31ref(drop_type)) {
+                            int16 drop_off = *(loader_ctx->frame_offset);
+                            bool still_ref = false;
+                            uint32 k = 0;
+
+                            while (k < loader_ctx->stack_cell_num) {
+                                uint8 cur_type =
+                                    loader_ctx->frame_ref_bottom[k];
+                                uint32 cur_cells =
+                                    (cur_type == VALUE_TYPE_V128)
+                                        ? 4
+                                        : (is_32bit_type(cur_type) ? 1 : 2);
+                                if (loader_ctx->frame_offset_bottom[k]
+                                    == drop_off) {
+                                    still_ref = true;
+                                    break;
+                                }
+                                k += cur_cells;
+                            }
+                            emit_operand(loader_ctx, still_ref ? -1 : drop_off);
+                        }
+                        else
+#endif
+                        {
+                            skip_label();
+                        }
 #endif
                     }
 #if WASM_ENABLE_SIMD != 0
