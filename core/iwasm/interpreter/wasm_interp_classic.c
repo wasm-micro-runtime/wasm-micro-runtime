@@ -3176,14 +3176,14 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             goto got_exception;
                         }
 
-                        if (len > 0) {
-                            if ((uint64)start_offset + len
-                                > wasm_array_obj_length(array_obj)) {
-                                wasm_set_exception(
-                                    module, "out of bounds array access");
-                                goto got_exception;
-                            }
+                        if ((uint64)start_offset + len
+                            > wasm_array_obj_length(array_obj)) {
+                            wasm_set_exception(module,
+                                               "out of bounds array access");
+                            goto got_exception;
+                        }
 
+                        if (len > 0) {
                             wasm_array_obj_fill(array_obj, start_offset, len,
                                                 &fill_value);
                         }
@@ -3209,18 +3209,18 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             goto got_exception;
                         }
 
-                        if (len > 0) {
-                            if ((dst_offset > UINT32_MAX - len)
-                                || (dst_offset + len
-                                    > wasm_array_obj_length(dst_obj))
-                                || (src_offset > UINT32_MAX - len)
-                                || (src_offset + len
-                                    > wasm_array_obj_length(src_obj))) {
-                                wasm_set_exception(
-                                    module, "out of bounds array access");
-                                goto got_exception;
-                            }
+                        if ((dst_offset > UINT32_MAX - len)
+                            || (dst_offset + len
+                                > wasm_array_obj_length(dst_obj))
+                            || (src_offset > UINT32_MAX - len)
+                            || (src_offset + len
+                                > wasm_array_obj_length(src_obj))) {
+                            wasm_set_exception(module,
+                                               "out of bounds array access");
+                            goto got_exception;
+                        }
 
+                        if (len > 0) {
                             wasm_array_obj_copy(dst_obj, dst_offset, src_obj,
                                                 src_offset, len);
                         }
