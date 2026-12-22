@@ -1457,7 +1457,8 @@ aot_compile_op_array_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
 {
     LLVMValueRef len, array_obj, fill_value = NULL, offset, array_len, cmp[2],
                                  boundary, loop_counter_addr, loop_counter_val;
-    LLVMBasicBlockRef check_obj_succ, len_gt_zero, len_le_zero, inner_else;
+    LLVMBasicBlockRef check_obj_succ, check_boundary_succ, len_gt_zero,
+        len_le_zero;
     LLVMBasicBlockRef fill_loop_header, fill_loop_body;
     WASMArrayType *compile_time_array_type =
         (WASMArrayType *)comp_ctx->comp_data->types[type_index];
@@ -1498,13 +1499,13 @@ aot_compile_op_array_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                             cmp[0], check_obj_succ))
         goto fail;
 
+    /* Create boundary check success block */
+    ADD_BASIC_BLOCK(check_boundary_succ, "check boundary succ");
+    MOVE_BLOCK_AFTER_CURR(check_boundary_succ);
+
     /* Create if block */
     ADD_BASIC_BLOCK(len_gt_zero, "len_gt_zero");
-    MOVE_BLOCK_AFTER_CURR(len_gt_zero);
-
-    /* Create inner else block */
-    ADD_BASIC_BLOCK(inner_else, "inner_else");
-    MOVE_BLOCK_AFTER(inner_else, len_gt_zero);
+    MOVE_BLOCK_AFTER(len_gt_zero, check_boundary_succ);
 
     /* Create fill_loop_header block */
     ADD_BASIC_BLOCK(fill_loop_header, "fill_loop_header");
@@ -1518,11 +1519,7 @@ aot_compile_op_array_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     ADD_BASIC_BLOCK(len_le_zero, "len_le_zero");
     MOVE_BLOCK_AFTER(len_le_zero, len_gt_zero);
 
-    BUILD_ICMP(LLVMIntSGT, len, I32_ZERO, cmp[0], "cmp_len");
-    BUILD_COND_BR(cmp[0], len_gt_zero, len_le_zero);
-
-    /* Move builder to len > 0 block */
-    SET_BUILDER_POS(len_gt_zero);
+    /* Check the array bounds even when len is zero. */
     /* dst_offset > UINT32_MAX - len */
     if (!(boundary = LLVMBuildAdd(comp_ctx->builder, offset, len, ""))) {
         aot_set_last_error("llvm build failed.");
@@ -1541,8 +1538,16 @@ aot_compile_op_array_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     }
 
     if (!aot_emit_exception(comp_ctx, func_ctx, EXCE_ARRAY_IDX_OOB, true,
-                            cmp[0], inner_else))
+                            cmp[0], check_boundary_succ))
         goto fail;
+
+    /* Move builder to boundary check success block */
+    SET_BUILDER_POS(check_boundary_succ);
+    BUILD_ICMP(LLVMIntSGT, len, I32_ZERO, cmp[0], "cmp_len");
+    BUILD_COND_BR(cmp[0], len_gt_zero, len_le_zero);
+
+    /* Move builder to len > 0 block */
+    SET_BUILDER_POS(len_gt_zero);
 
     if (!(loop_counter_addr = LLVMBuildAlloca(comp_ctx->builder, I32_TYPE,
                                               "fill_loop_counter"))) {
@@ -1641,7 +1646,8 @@ aot_compile_op_array_copy(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
 {
     LLVMValueRef len, src_offset, src_obj, dst_offset, dst_obj, array_len,
         cmp[4], boundary;
-    LLVMBasicBlockRef check_objs_succ, len_gt_zero, len_le_zero, inner_else;
+    LLVMBasicBlockRef check_objs_succ, check_boundary_succ, len_gt_zero,
+        len_le_zero;
     int i;
 
     POP_I32(len);
@@ -1666,23 +1672,19 @@ aot_compile_op_array_copy(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                             cmp[0], check_objs_succ))
         goto fail;
 
+    /* Create boundary check success block */
+    ADD_BASIC_BLOCK(check_boundary_succ, "check boundary succ");
+    MOVE_BLOCK_AFTER_CURR(check_boundary_succ);
+
     /* Create if block */
     ADD_BASIC_BLOCK(len_gt_zero, "len_gt_zero");
-    MOVE_BLOCK_AFTER_CURR(len_gt_zero);
+    MOVE_BLOCK_AFTER(len_gt_zero, check_boundary_succ);
 
     /* Create else(end) block */
     ADD_BASIC_BLOCK(len_le_zero, "len_le_zero");
     MOVE_BLOCK_AFTER(len_le_zero, len_gt_zero);
 
-    /* Create inner else block */
-    ADD_BASIC_BLOCK(inner_else, "inner_else");
-    MOVE_BLOCK_AFTER(inner_else, len_gt_zero);
-
-    BUILD_ICMP(LLVMIntSGT, len, I32_ZERO, cmp[0], "cmp_len");
-    BUILD_COND_BR(cmp[0], len_gt_zero, len_le_zero);
-
-    /* Move builder to len > 0 block */
-    SET_BUILDER_POS(len_gt_zero);
+    /* Check the array bounds even when len is zero. */
     /* dst_offset > UINT32_MAX - len */
     if (!(boundary = LLVMBuildAdd(comp_ctx->builder, dst_offset, len, ""))) {
         aot_set_last_error("llvm build failed.");
@@ -1715,9 +1717,16 @@ aot_compile_op_array_copy(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     }
 
     if (!aot_emit_exception(comp_ctx, func_ctx, EXCE_ARRAY_IDX_OOB, true,
-                            cmp[0], inner_else))
+                            cmp[0], check_boundary_succ))
         goto fail;
 
+    /* Move builder to boundary check success block */
+    SET_BUILDER_POS(check_boundary_succ);
+    BUILD_ICMP(LLVMIntSGT, len, I32_ZERO, cmp[0], "cmp_len");
+    BUILD_COND_BR(cmp[0], len_gt_zero, len_le_zero);
+
+    /* Move builder to len > 0 block */
+    SET_BUILDER_POS(len_gt_zero);
     if (!aot_call_wasm_array_obj_copy(comp_ctx, func_ctx, dst_obj, dst_offset,
                                       src_obj, src_offset, len))
         goto fail;
