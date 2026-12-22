@@ -471,10 +471,16 @@ aot_compile_op_table_init(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     }
 
     /* "" means return void */
-    if (!(LLVMBuildCall2(comp_ctx->builder, func_type, func, param_values, 6,
-                         ""))) {
-        HANDLE_FAILURE("LLVMBuildCall");
-        goto fail;
+    {
+        LLVMValueRef call = LLVMBuildCall2(comp_ctx->builder, func_type, func,
+                                           param_values, 6, "");
+        if (!call) {
+            HANDLE_FAILURE("LLVMBuildCall");
+            goto fail;
+        }
+        if (comp_ctx->emit_frame_pointer) {
+            LLVMSetTailCallKind(call, LLVMTailCallKindNoTail);
+        }
     }
 
     return true;
@@ -545,10 +551,16 @@ aot_compile_op_table_copy(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     }
 
     /* "" means return void */
-    if (!(LLVMBuildCall2(comp_ctx->builder, func_type, func, param_values, 6,
-                         ""))) {
-        HANDLE_FAILURE("LLVMBuildCall");
-        goto fail;
+    {
+        LLVMValueRef call = LLVMBuildCall2(comp_ctx->builder, func_type, func,
+                                           param_values, 6, "");
+        if (!call) {
+            HANDLE_FAILURE("LLVMBuildCall");
+            goto fail;
+        }
+        if (comp_ctx->emit_frame_pointer) {
+            LLVMSetTailCallKind(call, LLVMTailCallKindNoTail);
+        }
     }
 
     return true;
@@ -733,10 +745,16 @@ aot_compile_op_table_fill(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
     }
 
     /* "" means return void */
-    if (!(LLVMBuildCall2(comp_ctx->builder, func_type, func, param_values, 5,
-                         ""))) {
-        HANDLE_FAILURE("LLVMBuildCall");
-        goto fail;
+    {
+        LLVMValueRef call = LLVMBuildCall2(comp_ctx->builder, func_type, func,
+                                           param_values, 5, "");
+        if (!call) {
+            HANDLE_FAILURE("LLVMBuildCall");
+            goto fail;
+        }
+        if (comp_ctx->emit_frame_pointer) {
+            LLVMSetTailCallKind(call, LLVMTailCallKindNoTail);
+        }
     }
 
     return true;

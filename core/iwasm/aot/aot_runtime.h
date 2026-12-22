@@ -35,6 +35,7 @@ extern "C" {
  * and not at the beginning of each function call */
 #define WASM_FEATURE_FRAME_PER_FUNCTION (1 << 12)
 #define WASM_FEATURE_FRAME_NO_FUNC_IDX (1 << 13)
+#define WASM_FEATURE_FRAME_POINTER (1 << 14)
 
 typedef enum AOTSectionType {
     AOT_SECTION_TYPE_TARGET_INFO = 0,
@@ -356,7 +357,7 @@ typedef struct AOTModule {
     uint8 *merged_data_text_sections;
     uint32 merged_data_text_sections_size;
 
-#if WASM_ENABLE_AOT_STACK_FRAME != 0
+#if WASM_ENABLE_AOT_STACK_FRAME != 0 || WASM_ENABLE_DUMP_CALL_STACK != 0
     uint32 feature_flags;
 #endif
 } AOTModule;
@@ -888,6 +889,24 @@ aot_set_module_name(AOTModule *module, const char *name, char *error_buf,
 
 const char *
 aot_get_module_name(AOTModule *module);
+
+#if WASM_ENABLE_DUMP_CALL_STACK != 0
+#if defined(__arm__) && !defined(__aarch64__) \
+    && !defined(BUILD_TARGET_THUMB) && !defined(BUILD_TARGET_THUMB_VFP) \
+    && (defined(__clang__) || defined(__GNUC__))
+/* Ensure ARM mode (r11 FP) on ARM32 entry/trap helpers even when the embedder
+   compiles C code with -mthumb (r7 FP), matching wamrc --target=armv7 AOT code. */
+#define AOT_NATIVE_FP_TARGET_ATTR __attribute__((target("arm")))
+#else
+#define AOT_NATIVE_FP_TARGET_ATTR
+#endif
+
+void
+aot_capture_native_call_stack(WASMExecEnv *exec_env, void *start_fp);
+
+void
+aot_clear_call_stack_frames_locked(AOTModuleInstance *module_inst);
+#endif
 
 #ifdef __cplusplus
 } /* end of extern "C" */
