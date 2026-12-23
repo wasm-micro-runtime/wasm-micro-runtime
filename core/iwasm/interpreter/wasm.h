@@ -693,6 +693,46 @@ typedef struct WASMImport {
     } u;
 } WASMImport;
 
+/*
+ * The block address table is built by the loader while validating a function
+ * and is queried by wasm_loader_find_block_addr(). It is needed by the classic
+ * interpreter and by the AOT/JIT compilers, but not by the fast interpreter.
+ */
+#if (WASM_ENABLE_INTERP != 0 && WASM_ENABLE_FAST_INTERP == 0) \
+    || WASM_ENABLE_WAMR_COMPILER != 0 || WASM_ENABLE_JIT != 0 \
+    || WASM_ENABLE_FAST_JIT != 0
+#define BLOCK_ADDR_TABLE_ENABLED 1
+#else
+#define BLOCK_ADDR_TABLE_ENABLED 0
+#endif
+
+/* A function body must be smaller than 2^31 bytes, bit 31 of BlockAddr.off is
+ * used as a flag */
+#define BLOCK_ADDR_MAX_CODE_SIZE 0x80000000u
+/* BlockAddr.off of a primary slot: this `if` has an else branch. The else
+ * offset is stored in the slot right behind the primary slot */
+#define BLOCK_ADDR_HAS_ELSE 0x80000000u
+#define BLOCK_ADDR_OFF_MASK 0x7FFFFFFFu
+
+/*
+ * A function owns a table of BlockAddr sorted by start_off in ascending order.
+ * All offsets are relative to WASMFunction.code.
+ *
+ * - primary slot: one per block/loop/if/try segment.
+ *     start_off: the address right after the blocktype (or the handler for a
+ *                segment of try)
+ *     off:       the offset of the matching `end` (or the next handler of a
+ *                try segment), plus BLOCK_ADDR_HAS_ELSE if it is an `if`
+ *                with an else branch
+ * - else slot: only follows the primary slot of an `if` with an else branch
+ *     start_off: the same as the primary slot
+ *     off:       the offset of the `else`
+ */
+typedef struct BlockAddr {
+    uint32 start_off;
+    uint32 off;
+} BlockAddr;
+
 struct WASMFunction {
 #if WASM_ENABLE_CUSTOM_NAME_SECTION != 0
     char *field_name;
@@ -767,6 +807,12 @@ struct WASMFunction {
 #if WASM_ENABLE_BRANCH_HINTS != 0
     uint8 *code_body_begin;
 #endif
+
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    /* The block address table, sorted by start_off */
+    BlockAddr *block_table;
+    uint32 block_table_count;
+#endif
 };
 
 #if WASM_ENABLE_TAGS != 0
@@ -837,12 +883,6 @@ typedef struct WASMDataSeg {
     uint8 *data;
     bool is_data_cloned;
 } WASMDataSeg;
-
-typedef struct BlockAddr {
-    const uint8 *start_addr;
-    uint8 *else_addr;
-    uint8 *end_addr;
-} BlockAddr;
 
 #if WASM_ENABLE_LIBC_WASI != 0
 typedef struct WASIArguments {

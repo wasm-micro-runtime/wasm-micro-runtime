@@ -2099,10 +2099,6 @@ wasm_runtime_dump_exec_env_mem_consumption(const WASMExecEnv *exec_env)
     LOG_VERBOSE("Exec env memory consumption, total size: %u", total_size);
     LOG_VERBOSE("    exec env struct size: %u",
                 offsetof(WASMExecEnv, wasm_stack_u.bottom));
-#if WASM_ENABLE_INTERP != 0 && WASM_ENABLE_FAST_INTERP == 0
-    LOG_VERBOSE("        block addr cache size: %u",
-                sizeof(exec_env->block_addr_cache));
-#endif
     LOG_VERBOSE("    stack size: %u", exec_env->wasm_stack_size);
 }
 

@@ -738,7 +738,6 @@ jit_compile_op_block(JitCompContext *cc, uint8 **p_frame_ip,
                      uint8 *param_types, uint32 result_count,
                      uint8 *result_types, bool merge_cmp_and_if)
 {
-    BlockAddr block_addr_cache[BLOCK_ADDR_CACHE_SIZE][BLOCK_ADDR_CONFLICT_SIZE];
     JitBlock *block;
     JitReg value;
     uint8 *else_addr, *end_addr;
@@ -749,12 +748,9 @@ jit_compile_op_block(JitCompContext *cc, uint8 **p_frame_ip,
         return false;
     }
 
-    memset(block_addr_cache, 0, sizeof(block_addr_cache));
-
     /* Get block info */
-    if (!(wasm_loader_find_block_addr(
-            NULL, (BlockAddr *)block_addr_cache, *p_frame_ip, frame_ip_end,
-            (uint8)label_type, &else_addr, &end_addr))) {
+    if (!(wasm_loader_find_block_addr(cc->cur_wasm_func, *p_frame_ip,
+                                      &else_addr, &end_addr))) {
         jit_set_last_error(cc, "find block end addr failed");
         return false;
     }

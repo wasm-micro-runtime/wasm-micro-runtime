@@ -226,6 +226,9 @@ typedef struct AOTMemInfo {
 
 typedef struct AOTFuncContext {
     AOTFunc *aot_func;
+    /* The wasm function that aot_func is compiled from, it owns the block
+     * address table */
+    WASMFunction *wasm_func;
     LLVMValueRef func;
     LLVMValueRef precheck_func;
     LLVMTypeRef func_type;

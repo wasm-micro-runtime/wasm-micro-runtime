@@ -598,7 +598,6 @@ aot_compile_op_block(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                      uint32 param_count, uint8 *param_types,
                      uint32 result_count, uint8 *result_types)
 {
-    BlockAddr block_addr_cache[BLOCK_ADDR_CACHE_SIZE][BLOCK_ADDR_CONFLICT_SIZE];
     AOTBlock *block;
     uint8 *else_addr, *end_addr;
     LLVMValueRef value;
@@ -610,12 +609,9 @@ aot_compile_op_block(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
         return false;
     }
 
-    memset(block_addr_cache, 0, sizeof(block_addr_cache));
-
     /* Get block info */
-    if (!(wasm_loader_find_block_addr(
-            NULL, (BlockAddr *)block_addr_cache, *p_frame_ip, frame_ip_end,
-            (uint8)label_type, &else_addr, &end_addr))) {
+    if (!(wasm_loader_find_block_addr(func_ctx->wasm_func, *p_frame_ip,
+                                      &else_addr, &end_addr))) {
         aot_set_last_error("find block end addr failed.");
         return false;
     }

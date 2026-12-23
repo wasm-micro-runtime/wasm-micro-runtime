@@ -13,6 +13,7 @@ include(../unit_common.cmake)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 include_directories(${IWASM_DIR}/interpreter)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../common)
 
 file(GLOB_RECURSE source_all ${CMAKE_CURRENT_SOURCE_DIR}/*.cc)
 

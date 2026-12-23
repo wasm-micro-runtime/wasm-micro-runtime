@@ -1874,6 +1874,7 @@ aot_create_func_context(const AOTCompData *comp_data, AOTCompContext *comp_ctx,
 
     memset(func_ctx, 0, (uint32)size);
     func_ctx->aot_func = func;
+    func_ctx->wasm_func = wasm_func;
 
     func_ctx->module = comp_ctx->module;
 
