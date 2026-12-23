@@ -398,6 +398,219 @@ TEST_F(BlockAddrTableTest, execution)
     ASSERT_EQ(result, 11);
 }
 
+static FuncDef
+def1(FuncBody &b, const char *name)
+{
+    FuncDef d;
+    d.type_idx = 1;
+    d.body = b.finish();
+    d.name = name;
+    return d;
+}
+
+/* Every executed br looks up the end of its target block */
+TEST_F(BlockAddrTableTest, many_br)
+{
+    /* f(x): 20000 sequential blocks, each one counts and leaves by br */
+    FuncBody seq;
+    for (int i = 0; i < 20000; i++) {
+        seq.block();
+        seq.local_get(0);
+        seq.i32_const(1);
+        seq.i32_add();
+        seq.local_set(0);
+        seq.br(0);
+        seq.end();
+    }
+    seq.local_get(0);
+
+    /* g(x): 64 nested blocks and 5000 br_if to every depth. Only the br_if
+     * whose depth equals x is taken. If none, br to the outermost block. */
+    FuncBody fan;
+    fan.block(0x7F);
+    for (int d = 0; d < 64; d++)
+        fan.block();
+    for (int j = 0; j < 5000; j++) {
+        fan.local_get(0);
+        fan.i32_const(j % 64);
+        fan.raw(0x46); /* i32.eq */
+        fan.br_if(j % 64);
+    }
+    fan.i32_const(7);
+    fan.br(64);
+    for (int d = 0; d < 64; d++)
+        fan.end();
+    fan.i32_const(9);
+    fan.end();
+
+    WASMModule *m = load(build_module({ def1(seq, "f"), def1(fan, "g") }));
+    ASSERT_NE(m, nullptr) << error_buf;
+
+    verify(m->functions[0], seq.blocks);
+    verify(m->functions[1], fan.blocks);
+
+    int32_t result = -1;
+    ASSERT_TRUE(
+        call(module, "f", true, 0, result, error_buf, sizeof(error_buf)))
+        << error_buf;
+    ASSERT_EQ(result, 20000);
+    ASSERT_TRUE(
+        call(module, "f", true, 5, result, error_buf, sizeof(error_buf)))
+        << error_buf;
+    ASSERT_EQ(result, 20005);
+
+    for (int x : { 0, 1, 31, 63 }) {
+        ASSERT_TRUE(
+            call(module, "g", true, x, result, error_buf, sizeof(error_buf)))
+            << error_buf;
+        ASSERT_EQ(result, 9) << "x " << x;
+    }
+    for (int x : { 64, 100, -1 }) {
+        ASSERT_TRUE(
+            call(module, "g", true, x, result, error_buf, sizeof(error_buf)))
+            << error_buf;
+        ASSERT_EQ(result, 7) << "x " << x;
+    }
+}
+
+/* return from the innermost of a very deep nesting of block, loop and if */
+TEST_F(BlockAddrTableTest, return_from_deep_nesting)
+{
+    const int depth = 2000;
+    FuncBody deep;
+
+    for (int d = 0; d < depth; d++) {
+        switch (d % 3) {
+            case 0:
+                deep.block();
+                break;
+            case 1:
+                deep.loop();
+                break;
+            default:
+                deep.i32_const(1);
+                deep.if_();
+                break;
+        }
+    }
+    deep.local_get(0);
+    deep.if_();
+    deep.i32_const(42);
+    deep.return_();
+    deep.end();
+    for (int d = 0; d < depth; d++)
+        deep.end();
+    deep.i32_const(0);
+
+    WASMModule *m = load(build_module({ def1(deep, "f") }));
+    ASSERT_NE(m, nullptr) << error_buf;
+    verify(m->functions[0], deep.blocks);
+
+    int32_t result = -1;
+    ASSERT_TRUE(
+        call(module, "f", true, 1, result, error_buf, sizeof(error_buf)))
+        << error_buf;
+    ASSERT_EQ(result, 42);
+    ASSERT_TRUE(
+        call(module, "f", true, 0, result, error_buf, sizeof(error_buf)))
+        << error_buf;
+    ASSERT_EQ(result, 0);
+}
+
+/* A switch: n nested blocks, label i leaves the first i + 1 blocks and returns
+ * 100 + i. Anything else takes the default label. */
+static void
+build_switch(FuncBody &b, int n)
+{
+    std::vector<uint32_t> labels;
+
+    for (int i = 0; i < n; i++)
+        b.block();
+    for (int i = 0; i < n; i++)
+        labels.push_back(i);
+    b.local_get(0);
+    b.br_table(labels, n - 1);
+    for (int i = 0; i < n; i++) {
+        b.end();
+        b.i32_const(100 + i);
+        b.return_();
+    }
+}
+
+TEST_F(BlockAddrTableTest, br_table_switch)
+{
+    const int sizes[] = { 3, 300, 2000 };
+    FuncBody bodies[3];
+    std::vector<FuncDef> defs;
+
+    for (int i = 0; i < 3; i++) {
+        build_switch(bodies[i], sizes[i]);
+        defs.push_back(def1(bodies[i], i == 0 ? "s0" : i == 1 ? "s1" : "s2"));
+    }
+
+    WASMModule *m = load(build_module(defs));
+    ASSERT_NE(m, nullptr) << error_buf;
+
+    for (int i = 0; i < 3; i++) {
+        const char *name = i == 0 ? "s0" : i == 1 ? "s1" : "s2";
+        int n = sizes[i];
+        int32_t result = -1;
+
+        verify(m->functions[i], bodies[i].blocks);
+        for (int x : { 0, 1, n / 2, n - 1 }) {
+            ASSERT_TRUE(call(module, name, true, x, result, error_buf,
+                             sizeof(error_buf)))
+                << error_buf;
+            ASSERT_EQ(result, 100 + x) << name << " x " << x;
+        }
+        /* out of range, and negative which is a huge unsigned value */
+        for (int x : { n, n + 1000, -1 }) {
+            ASSERT_TRUE(call(module, name, true, x, result, error_buf,
+                             sizeof(error_buf)))
+                << error_buf;
+            ASSERT_EQ(result, 100 + n - 1) << name << " x " << x;
+        }
+    }
+}
+
+/* br_table inside if/else, leaving if and plain blocks */
+TEST_F(BlockAddrTableTest, br_table_in_if_else)
+{
+    FuncBody b;
+    b.block(0x7F);
+    b.block();
+    b.block();
+    b.i32_const(1);
+    b.if_();
+    b.local_get(0);
+    b.br_table({ 0, 1 }, 2);
+    b.else_();
+    b.local_get(0);
+    b.br_table({ 1, 0 }, 0);
+    b.end();
+    b.i32_const(10);
+    b.br(2);
+    b.end();
+    b.i32_const(20);
+    b.br(1);
+    b.end();
+    b.i32_const(30);
+    b.end();
+
+    WASMModule *m = load(build_module({ def1(b, "f") }));
+    ASSERT_NE(m, nullptr) << error_buf;
+    verify(m->functions[0], b.blocks);
+
+    int32_t result = -1;
+    const int expected[][2] = { { 0, 10 }, { 1, 20 }, { 2, 30 }, { 100, 30 } };
+    for (const auto &e : expected) {
+        ASSERT_TRUE(
+            call(module, "f", true, e[0], result, error_buf, sizeof(error_buf)))
+            << error_buf;
+        ASSERT_EQ(result, e[1]) << "x " << e[0];
+    }
+}
+
 /* Look up a hand-made table: the encoding of bit 31, the optional else address
  * and the duplicated key of the else slot */
 TEST_F(BlockAddrTableTest, hand_made_table)

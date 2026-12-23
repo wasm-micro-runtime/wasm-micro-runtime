@@ -101,6 +101,16 @@ class FuncBody
         uleb(code, depth);
     }
 
+    void return_() { raw(0x0F); }
+    void br_table(const std::vector<uint32_t> &labels, uint32_t default_label)
+    {
+        raw(0x0E);
+        uleb(code, (uint32_t)labels.size());
+        for (uint32_t l : labels)
+            uleb(code, l);
+        uleb(code, default_label);
+    }
+
     void block(uint8_t blocktype = 0x40)
     {
         open(BlockInfo::BLOCK, 0x02, blocktype);
