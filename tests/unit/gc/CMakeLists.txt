@@ -11,6 +11,8 @@ set(WAMR_BUILD_GC 1)
 include(../unit_common.cmake)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../common)
+include_directories(${IWASM_DIR}/interpreter)
 
 file(GLOB_RECURSE source_all ${CMAKE_CURRENT_SOURCE_DIR}/*.cc)
 

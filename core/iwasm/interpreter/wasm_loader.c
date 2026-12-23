@@ -7370,6 +7370,10 @@ wasm_loader_unload(WASMModule *module)
                 if (module->functions[i]->consts)
                     wasm_runtime_free(module->functions[i]->consts);
 #endif
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                if (module->functions[i]->block_table)
+                    wasm_runtime_free(module->functions[i]->block_table);
+#endif
 #if WASM_ENABLE_FAST_JIT != 0
                 if (module->functions[i]->fast_jit_jitted_code) {
                     jit_code_cache_free(
@@ -7586,855 +7590,49 @@ wasm_loader_unload(WASMModule *module)
     wasm_runtime_free(module);
 }
 
+#if BLOCK_ADDR_TABLE_ENABLED != 0
 bool
-wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
-                            const uint8 *start_addr, const uint8 *code_end_addr,
-                            uint8 label_type, uint8 **p_else_addr,
-                            uint8 **p_end_addr)
+wasm_loader_find_block_addr(const WASMFunction *func, const uint8 *start_addr,
+                            uint8 **p_else_addr, uint8 **p_end_addr)
 {
-    const uint8 *p = start_addr, *p_end = code_end_addr;
-    uint8 *else_addr = NULL;
-    char error_buf[128];
-    uint32 block_nested_depth = 1, count, i, j, t;
-    uint32 error_buf_size = sizeof(error_buf);
-    uint8 opcode, u8;
-    BlockAddr block_stack[16] = { { 0 } }, *block;
+    const BlockAddr *table = func->block_table;
+    uint8 *code = func->code;
+    uint32 low = 0, high = func->block_table_count, mid, key, off;
 
-    i = ((uintptr_t)start_addr) & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
-    block = block_addr_cache + BLOCK_ADDR_CONFLICT_SIZE * i;
+    if (!table || start_addr < code || start_addr >= code + func->code_size)
+        return false;
 
-    for (j = 0; j < BLOCK_ADDR_CONFLICT_SIZE; j++) {
-        if (block[j].start_addr == start_addr) {
-            /* Cache hit */
-            *p_else_addr = block[j].else_addr;
-            *p_end_addr = block[j].end_addr;
-            return true;
-        }
+    key = (uint32)(start_addr - code);
+
+    /* find the first slot whose start_off >= key, it's the primary slot even
+     * if the block has an else slot, since the else slot is behind it */
+    while (low < high) {
+        mid = low + ((high - low) / 2);
+        if (table[mid].start_off < key)
+            low = mid + 1;
+        else
+            high = mid;
     }
 
-    /* Cache unhit */
-    block_stack[0].start_addr = start_addr;
+    if (low >= func->block_table_count || table[low].start_off != key)
+        return false;
 
-    while (p < code_end_addr) {
-        opcode = *p++;
-#if WASM_ENABLE_DEBUG_INTERP != 0
-    op_break_retry:
-#endif
-        switch (opcode) {
-            case WASM_OP_UNREACHABLE:
-            case WASM_OP_NOP:
-                break;
+    off = table[low].off;
+    *p_end_addr = code + (off & BLOCK_ADDR_OFF_MASK);
 
-#if WASM_ENABLE_EXCE_HANDLING != 0
-            case WASM_OP_TRY:
-                u8 = read_uint8(p);
-                if (block_nested_depth
-                    < sizeof(block_stack) / sizeof(BlockAddr)) {
-                    block_stack[block_nested_depth].start_addr = p;
-                    block_stack[block_nested_depth].else_addr = NULL;
-                }
-                block_nested_depth++;
-                break;
-            case EXT_OP_TRY:
-                skip_leb_uint32(p, p_end);
-                if (block_nested_depth
-                    < sizeof(block_stack) / sizeof(BlockAddr)) {
-                    block_stack[block_nested_depth].start_addr = p;
-                    block_stack[block_nested_depth].else_addr = NULL;
-                }
-                block_nested_depth++;
-                break;
-            case WASM_OP_CATCH:
-                if (block_nested_depth == 1) {
-                    *p_end_addr = (uint8 *)(p - 1);
-                    /* stop search and return the address of the catch block */
-                    return true;
-                }
-                break;
-            case WASM_OP_CATCH_ALL:
-                if (block_nested_depth == 1) {
-                    *p_end_addr = (uint8 *)(p - 1);
-                    /* stop search and return the address of the catch_all block
-                     */
-                    return true;
-                }
-                break;
-            case WASM_OP_THROW:
-                /* skip tag_index */
-                skip_leb(p);
-                break;
-            case WASM_OP_RETHROW:
-                /* skip depth */
-                skip_leb(p);
-                break;
-            case WASM_OP_DELEGATE:
-                if (block_nested_depth == 1) {
-                    *p_end_addr = (uint8 *)(p - 1);
-                    return true;
-                }
-                else {
-                    skip_leb(p);
-                    /* the DELEGATE opcode ends the tryblock, */
-                    block_nested_depth--;
-                    if (block_nested_depth
-                        < sizeof(block_stack) / sizeof(BlockAddr))
-                        block_stack[block_nested_depth].end_addr =
-                            (uint8 *)(p - 1);
-                }
-                break;
-#endif /* end of WASM_ENABLE_EXCE_HANDLING != 0 */
-
-            case WASM_OP_BLOCK:
-            case WASM_OP_LOOP:
-            case WASM_OP_IF:
-            {
-                /* block result type: 0x40/0x7F/0x7E/0x7D/0x7C */
-                u8 = read_uint8(p);
-                if (is_byte_a_type(u8)) {
-#if WASM_ENABLE_GC != 0
-                    if (wasm_is_type_multi_byte_type(u8)) {
-                        /* the possible extra bytes of GC ref type have been
-                           modified to OP_NOP, no need to resolve them again */
-                    }
-#endif
-                }
-                else {
-                    p--;
-                    /* block type */
-                    skip_leb_int32(p, p_end);
-                }
-                if (block_nested_depth
-                    < sizeof(block_stack) / sizeof(BlockAddr)) {
-                    block_stack[block_nested_depth].start_addr = p;
-                    block_stack[block_nested_depth].else_addr = NULL;
-                }
-                block_nested_depth++;
-                break;
-            }
-
-            case EXT_OP_BLOCK:
-            case EXT_OP_LOOP:
-            case EXT_OP_IF:
-                /* block type */
-                skip_leb_int32(p, p_end);
-                if (block_nested_depth
-                    < sizeof(block_stack) / sizeof(BlockAddr)) {
-                    block_stack[block_nested_depth].start_addr = p;
-                    block_stack[block_nested_depth].else_addr = NULL;
-                }
-                block_nested_depth++;
-                break;
-
-            case WASM_OP_ELSE:
-                if (label_type == LABEL_TYPE_IF && block_nested_depth == 1)
-                    else_addr = (uint8 *)(p - 1);
-                if (block_nested_depth - 1
-                    < sizeof(block_stack) / sizeof(BlockAddr))
-                    block_stack[block_nested_depth - 1].else_addr =
-                        (uint8 *)(p - 1);
-                break;
-
-            case WASM_OP_END:
-                if (block_nested_depth == 1) {
-                    if (label_type == LABEL_TYPE_IF)
-                        *p_else_addr = else_addr;
-                    *p_end_addr = (uint8 *)(p - 1);
-
-                    block_stack[0].end_addr = (uint8 *)(p - 1);
-                    for (t = 0; t < sizeof(block_stack) / sizeof(BlockAddr);
-                         t++) {
-                        start_addr = block_stack[t].start_addr;
-                        if (start_addr) {
-                            i = ((uintptr_t)start_addr)
-                                & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
-                            block =
-                                block_addr_cache + BLOCK_ADDR_CONFLICT_SIZE * i;
-                            for (j = 0; j < BLOCK_ADDR_CONFLICT_SIZE; j++)
-                                if (!block[j].start_addr)
-                                    break;
-
-                            if (j == BLOCK_ADDR_CONFLICT_SIZE) {
-                                memmove(block + 1, block,
-                                        (BLOCK_ADDR_CONFLICT_SIZE - 1)
-                                            * sizeof(BlockAddr));
-                                j = 0;
-                            }
-                            block[j].start_addr = block_stack[t].start_addr;
-                            block[j].else_addr = block_stack[t].else_addr;
-                            block[j].end_addr = block_stack[t].end_addr;
-                        }
-                        else
-                            break;
-                    }
-                    return true;
-                }
-                else {
-                    block_nested_depth--;
-                    if (block_nested_depth
-                        < sizeof(block_stack) / sizeof(BlockAddr))
-                        block_stack[block_nested_depth].end_addr =
-                            (uint8 *)(p - 1);
-                }
-                break;
-
-            case WASM_OP_BR:
-            case WASM_OP_BR_IF:
-                skip_leb_uint32(p, p_end); /* labelidx */
-                break;
-
-            case WASM_OP_BR_TABLE:
-                read_leb_uint32(p, p_end, count); /* label num */
-#if WASM_ENABLE_FAST_INTERP != 0
-                for (i = 0; i <= count; i++) /* labelidxs */
-                    skip_leb_uint32(p, p_end);
-#else
-                p += count + 1;
-                while (*p == WASM_OP_NOP)
-                    p++;
-#endif
-                break;
-
-#if WASM_ENABLE_FAST_INTERP == 0
-            case EXT_OP_BR_TABLE_CACHE:
-                read_leb_uint32(p, p_end, count); /* label num */
-                while (*p == WASM_OP_NOP)
-                    p++;
-                break;
-#endif
-
-            case WASM_OP_RETURN:
-                break;
-
-            case WASM_OP_CALL:
-#if WASM_ENABLE_TAIL_CALL != 0
-            case WASM_OP_RETURN_CALL:
-#endif
-                skip_leb_uint32(p, p_end); /* funcidx */
-                break;
-
-            case WASM_OP_CALL_INDIRECT:
-#if WASM_ENABLE_TAIL_CALL != 0
-            case WASM_OP_RETURN_CALL_INDIRECT:
-#endif
-                skip_leb_uint32(p, p_end); /* typeidx */
-#if WASM_ENABLE_CALL_INDIRECT_OVERLONG != 0 || WASM_ENABLE_GC != 0
-                skip_leb_uint32(p, p_end); /* tableidx */
-#else
-                u8 = read_uint8(p); /* 0x00 */
-#endif
-                break;
-
-#if WASM_ENABLE_GC != 0
-            case WASM_OP_CALL_REF:
-            case WASM_OP_RETURN_CALL_REF:
-                skip_leb_uint32(p, p_end); /* typeidx */
-                break;
-#endif
-
-            case WASM_OP_DROP:
-            case WASM_OP_SELECT:
-            case WASM_OP_DROP_64:
-            case WASM_OP_SELECT_64:
-#if WASM_ENABLE_SIMDE != 0
-            case WASM_OP_SELECT_128:
-#endif
-                break;
-
-#if WASM_ENABLE_REF_TYPES != 0 || WASM_ENABLE_GC != 0
-            case WASM_OP_SELECT_T:
-            {
-                skip_leb_uint32(p, p_end); /* vec length */
-                u8 = read_uint8(p);        /* typeidx */
-                /* the possible extra bytes of GC ref type have been
-                   modified to OP_NOP, no need to resolve them again */
-                break;
-            }
-
-            case WASM_OP_TABLE_GET:
-            case WASM_OP_TABLE_SET:
-                skip_leb_uint32(p, p_end); /* table index */
-                break;
-            case WASM_OP_REF_NULL:
-            {
-                u8 = read_uint8(p); /* type */
-                if (is_byte_a_type(u8)) {
-#if WASM_ENABLE_GC != 0
-                    if (wasm_is_type_multi_byte_type(u8)) {
-                        /* the possible extra bytes of GC ref type have been
-                           modified to OP_NOP, no need to resolve them again */
-                    }
-#endif
-                }
-                else {
-                    p--;
-                    skip_leb_uint32(p, p_end);
-                }
-                break;
-            }
-            case WASM_OP_REF_IS_NULL:
-                break;
-            case WASM_OP_REF_FUNC:
-                skip_leb_uint32(p, p_end); /* func index */
-                break;
-#endif /* end of WASM_ENABLE_REF_TYPES != 0 || WASM_ENABLE_GC != 0 */
-
-#if WASM_ENABLE_GC != 0
-            case WASM_OP_REF_AS_NON_NULL:
-            case WASM_OP_REF_EQ:
-                break;
-            case WASM_OP_BR_ON_NULL:
-            case WASM_OP_BR_ON_NON_NULL:
-                skip_leb_uint32(p, p_end); /* label index */
-                break;
-#endif /* end of WASM_ENABLE_GC != 0 */
-
-            case WASM_OP_GET_LOCAL:
-            case WASM_OP_SET_LOCAL:
-            case WASM_OP_TEE_LOCAL:
-            case WASM_OP_GET_GLOBAL:
-            case WASM_OP_SET_GLOBAL:
-            case WASM_OP_GET_GLOBAL_64:
-            case WASM_OP_SET_GLOBAL_64:
-#if WASM_ENABLE_SIMDE != 0
-            case WASM_OP_GET_GLOBAL_V128:
-            case WASM_OP_SET_GLOBAL_V128:
-#endif
-            case WASM_OP_SET_GLOBAL_AUX_STACK:
-                skip_leb_uint32(p, p_end); /* local index */
-                break;
-
-            case EXT_OP_GET_LOCAL_FAST:
-            case EXT_OP_SET_LOCAL_FAST:
-            case EXT_OP_TEE_LOCAL_FAST:
-                CHECK_BUF(p, p_end, 1);
-                p++;
-                break;
-
-            case WASM_OP_I32_LOAD:
-            case WASM_OP_I64_LOAD:
-            case WASM_OP_F32_LOAD:
-            case WASM_OP_F64_LOAD:
-            case WASM_OP_I32_LOAD8_S:
-            case WASM_OP_I32_LOAD8_U:
-            case WASM_OP_I32_LOAD16_S:
-            case WASM_OP_I32_LOAD16_U:
-            case WASM_OP_I64_LOAD8_S:
-            case WASM_OP_I64_LOAD8_U:
-            case WASM_OP_I64_LOAD16_S:
-            case WASM_OP_I64_LOAD16_U:
-            case WASM_OP_I64_LOAD32_S:
-            case WASM_OP_I64_LOAD32_U:
-            case WASM_OP_I32_STORE:
-            case WASM_OP_I64_STORE:
-            case WASM_OP_F32_STORE:
-            case WASM_OP_F64_STORE:
-            case WASM_OP_I32_STORE8:
-            case WASM_OP_I32_STORE16:
-            case WASM_OP_I64_STORE8:
-            case WASM_OP_I64_STORE16:
-            case WASM_OP_I64_STORE32:
-                skip_leb_align(p, p_end);      /* align */
-                skip_leb_mem_offset(p, p_end); /* offset */
-                break;
-
-            case WASM_OP_MEMORY_SIZE:
-            case WASM_OP_MEMORY_GROW:
-                skip_leb_memidx(p, p_end); /* memidx */
-                break;
-
-            case WASM_OP_I32_CONST:
-                skip_leb_int32(p, p_end);
-                break;
-            case WASM_OP_I64_CONST:
-                skip_leb_int64(p, p_end);
-                break;
-            case WASM_OP_F32_CONST:
-                p += sizeof(float32);
-                break;
-            case WASM_OP_F64_CONST:
-                p += sizeof(float64);
-                break;
-
-            case WASM_OP_I32_EQZ:
-            case WASM_OP_I32_EQ:
-            case WASM_OP_I32_NE:
-            case WASM_OP_I32_LT_S:
-            case WASM_OP_I32_LT_U:
-            case WASM_OP_I32_GT_S:
-            case WASM_OP_I32_GT_U:
-            case WASM_OP_I32_LE_S:
-            case WASM_OP_I32_LE_U:
-            case WASM_OP_I32_GE_S:
-            case WASM_OP_I32_GE_U:
-            case WASM_OP_I64_EQZ:
-            case WASM_OP_I64_EQ:
-            case WASM_OP_I64_NE:
-            case WASM_OP_I64_LT_S:
-            case WASM_OP_I64_LT_U:
-            case WASM_OP_I64_GT_S:
-            case WASM_OP_I64_GT_U:
-            case WASM_OP_I64_LE_S:
-            case WASM_OP_I64_LE_U:
-            case WASM_OP_I64_GE_S:
-            case WASM_OP_I64_GE_U:
-            case WASM_OP_F32_EQ:
-            case WASM_OP_F32_NE:
-            case WASM_OP_F32_LT:
-            case WASM_OP_F32_GT:
-            case WASM_OP_F32_LE:
-            case WASM_OP_F32_GE:
-            case WASM_OP_F64_EQ:
-            case WASM_OP_F64_NE:
-            case WASM_OP_F64_LT:
-            case WASM_OP_F64_GT:
-            case WASM_OP_F64_LE:
-            case WASM_OP_F64_GE:
-            case WASM_OP_I32_CLZ:
-            case WASM_OP_I32_CTZ:
-            case WASM_OP_I32_POPCNT:
-            case WASM_OP_I32_ADD:
-            case WASM_OP_I32_SUB:
-            case WASM_OP_I32_MUL:
-            case WASM_OP_I32_DIV_S:
-            case WASM_OP_I32_DIV_U:
-            case WASM_OP_I32_REM_S:
-            case WASM_OP_I32_REM_U:
-            case WASM_OP_I32_AND:
-            case WASM_OP_I32_OR:
-            case WASM_OP_I32_XOR:
-            case WASM_OP_I32_SHL:
-            case WASM_OP_I32_SHR_S:
-            case WASM_OP_I32_SHR_U:
-            case WASM_OP_I32_ROTL:
-            case WASM_OP_I32_ROTR:
-            case WASM_OP_I64_CLZ:
-            case WASM_OP_I64_CTZ:
-            case WASM_OP_I64_POPCNT:
-            case WASM_OP_I64_ADD:
-            case WASM_OP_I64_SUB:
-            case WASM_OP_I64_MUL:
-            case WASM_OP_I64_DIV_S:
-            case WASM_OP_I64_DIV_U:
-            case WASM_OP_I64_REM_S:
-            case WASM_OP_I64_REM_U:
-            case WASM_OP_I64_AND:
-            case WASM_OP_I64_OR:
-            case WASM_OP_I64_XOR:
-            case WASM_OP_I64_SHL:
-            case WASM_OP_I64_SHR_S:
-            case WASM_OP_I64_SHR_U:
-            case WASM_OP_I64_ROTL:
-            case WASM_OP_I64_ROTR:
-            case WASM_OP_F32_ABS:
-            case WASM_OP_F32_NEG:
-            case WASM_OP_F32_CEIL:
-            case WASM_OP_F32_FLOOR:
-            case WASM_OP_F32_TRUNC:
-            case WASM_OP_F32_NEAREST:
-            case WASM_OP_F32_SQRT:
-            case WASM_OP_F32_ADD:
-            case WASM_OP_F32_SUB:
-            case WASM_OP_F32_MUL:
-            case WASM_OP_F32_DIV:
-            case WASM_OP_F32_MIN:
-            case WASM_OP_F32_MAX:
-            case WASM_OP_F32_COPYSIGN:
-            case WASM_OP_F64_ABS:
-            case WASM_OP_F64_NEG:
-            case WASM_OP_F64_CEIL:
-            case WASM_OP_F64_FLOOR:
-            case WASM_OP_F64_TRUNC:
-            case WASM_OP_F64_NEAREST:
-            case WASM_OP_F64_SQRT:
-            case WASM_OP_F64_ADD:
-            case WASM_OP_F64_SUB:
-            case WASM_OP_F64_MUL:
-            case WASM_OP_F64_DIV:
-            case WASM_OP_F64_MIN:
-            case WASM_OP_F64_MAX:
-            case WASM_OP_F64_COPYSIGN:
-            case WASM_OP_I32_WRAP_I64:
-            case WASM_OP_I32_TRUNC_S_F32:
-            case WASM_OP_I32_TRUNC_U_F32:
-            case WASM_OP_I32_TRUNC_S_F64:
-            case WASM_OP_I32_TRUNC_U_F64:
-            case WASM_OP_I64_EXTEND_S_I32:
-            case WASM_OP_I64_EXTEND_U_I32:
-            case WASM_OP_I64_TRUNC_S_F32:
-            case WASM_OP_I64_TRUNC_U_F32:
-            case WASM_OP_I64_TRUNC_S_F64:
-            case WASM_OP_I64_TRUNC_U_F64:
-            case WASM_OP_F32_CONVERT_S_I32:
-            case WASM_OP_F32_CONVERT_U_I32:
-            case WASM_OP_F32_CONVERT_S_I64:
-            case WASM_OP_F32_CONVERT_U_I64:
-            case WASM_OP_F32_DEMOTE_F64:
-            case WASM_OP_F64_CONVERT_S_I32:
-            case WASM_OP_F64_CONVERT_U_I32:
-            case WASM_OP_F64_CONVERT_S_I64:
-            case WASM_OP_F64_CONVERT_U_I64:
-            case WASM_OP_F64_PROMOTE_F32:
-            case WASM_OP_I32_REINTERPRET_F32:
-            case WASM_OP_I64_REINTERPRET_F64:
-            case WASM_OP_F32_REINTERPRET_I32:
-            case WASM_OP_F64_REINTERPRET_I64:
-            case WASM_OP_I32_EXTEND8_S:
-            case WASM_OP_I32_EXTEND16_S:
-            case WASM_OP_I64_EXTEND8_S:
-            case WASM_OP_I64_EXTEND16_S:
-            case WASM_OP_I64_EXTEND32_S:
-                break;
-
-#if WASM_ENABLE_GC != 0
-            case WASM_OP_GC_PREFIX:
-            {
-                uint32 opcode1;
-
-                read_leb_uint32(p, p_end, opcode1);
-                /* opcode1 was checked in wasm_loader_prepare_bytecode and
-                   is no larger than UINT8_MAX */
-                opcode = (uint8)opcode1;
-
-                switch (opcode) {
-                    case WASM_OP_STRUCT_NEW:
-                    case WASM_OP_STRUCT_NEW_DEFAULT:
-                        skip_leb_uint32(p, p_end); /* typeidx */
-                        break;
-                    case WASM_OP_STRUCT_GET:
-                    case WASM_OP_STRUCT_GET_S:
-                    case WASM_OP_STRUCT_GET_U:
-                    case WASM_OP_STRUCT_SET:
-                        skip_leb_uint32(p, p_end); /* typeidx */
-                        skip_leb_uint32(p, p_end); /* fieldidx */
-                        break;
-
-                    case WASM_OP_ARRAY_NEW:
-                    case WASM_OP_ARRAY_NEW_DEFAULT:
-                    case WASM_OP_ARRAY_GET:
-                    case WASM_OP_ARRAY_GET_S:
-                    case WASM_OP_ARRAY_GET_U:
-                    case WASM_OP_ARRAY_SET:
-                    case WASM_OP_ARRAY_FILL:
-                        skip_leb_uint32(p, p_end); /* typeidx */
-                        break;
-                    case WASM_OP_ARRAY_COPY:
-                        skip_leb_uint32(p, p_end); /* typeidx1 */
-                        skip_leb_uint32(p, p_end); /* typeidx2 */
-                        break;
-                    case WASM_OP_ARRAY_LEN:
-                        break;
-                    case WASM_OP_ARRAY_NEW_FIXED:
-                    case WASM_OP_ARRAY_NEW_DATA:
-                    case WASM_OP_ARRAY_NEW_ELEM:
-                        skip_leb_uint32(p, p_end); /* typeidx */
-                        skip_leb_uint32(p, p_end); /* N/dataidx/elemidx */
-                        break;
-
-                    case WASM_OP_REF_I31:
-                    case WASM_OP_I31_GET_S:
-                    case WASM_OP_I31_GET_U:
-                        break;
-
-                    case WASM_OP_REF_TEST:
-                    case WASM_OP_REF_CAST:
-                    case WASM_OP_REF_TEST_NULLABLE:
-                    case WASM_OP_REF_CAST_NULLABLE:
-                        skip_leb_int32(p, p_end); /* heaptype */
-                        break;
-                    case WASM_OP_BR_ON_CAST:
-                    case WASM_OP_BR_ON_CAST_FAIL:
-                        p += sizeof(uint8);        /* castflag */
-                        skip_leb_uint32(p, p_end); /* labelidx */
-                        skip_leb_int32(p, p_end);  /* heaptype */
-                        skip_leb_int32(p, p_end);  /* heaptype2 */
-                        break;
-
-                    case WASM_OP_ANY_CONVERT_EXTERN:
-                    case WASM_OP_EXTERN_CONVERT_ANY:
-                        break;
-
-#if WASM_ENABLE_STRINGREF != 0
-                    case WASM_OP_STRING_NEW_UTF8:
-                    case WASM_OP_STRING_NEW_WTF16:
-                    case WASM_OP_STRING_NEW_LOSSY_UTF8:
-                    case WASM_OP_STRING_NEW_WTF8:
-                        skip_leb_uint32(p, p_end); /* memory index 0x00 */
-                        break;
-                    case WASM_OP_STRING_CONST:
-                        skip_leb_int32(p, p_end); /* contents */
-                        break;
-                    case WASM_OP_STRING_MEASURE_UTF8:
-                    case WASM_OP_STRING_MEASURE_WTF8:
-                    case WASM_OP_STRING_MEASURE_WTF16:
-                        break;
-                    case WASM_OP_STRING_ENCODE_UTF8:
-                    case WASM_OP_STRING_ENCODE_WTF16:
-                    case WASM_OP_STRING_ENCODE_LOSSY_UTF8:
-                    case WASM_OP_STRING_ENCODE_WTF8:
-                        skip_leb_uint32(p, p_end); /* memory index 0x00 */
-                        break;
-                    case WASM_OP_STRING_CONCAT:
-                    case WASM_OP_STRING_EQ:
-                    case WASM_OP_STRING_IS_USV_SEQUENCE:
-                    case WASM_OP_STRING_AS_WTF8:
-                    case WASM_OP_STRINGVIEW_WTF8_ADVANCE:
-                        break;
-                    case WASM_OP_STRINGVIEW_WTF8_ENCODE_UTF8:
-                    case WASM_OP_STRINGVIEW_WTF8_ENCODE_LOSSY_UTF8:
-                    case WASM_OP_STRINGVIEW_WTF8_ENCODE_WTF8:
-                        skip_leb_uint32(p, p_end); /* memory index 0x00 */
-                        break;
-                    case WASM_OP_STRINGVIEW_WTF8_SLICE:
-                    case WASM_OP_STRING_AS_WTF16:
-                    case WASM_OP_STRINGVIEW_WTF16_LENGTH:
-                    case WASM_OP_STRINGVIEW_WTF16_GET_CODEUNIT:
-                        break;
-                    case WASM_OP_STRINGVIEW_WTF16_ENCODE:
-                        skip_leb_uint32(p, p_end); /* memory index 0x00 */
-                        break;
-                    case WASM_OP_STRINGVIEW_WTF16_SLICE:
-                    case WASM_OP_STRING_AS_ITER:
-                    case WASM_OP_STRINGVIEW_ITER_NEXT:
-                    case WASM_OP_STRINGVIEW_ITER_ADVANCE:
-                    case WASM_OP_STRINGVIEW_ITER_REWIND:
-                    case WASM_OP_STRINGVIEW_ITER_SLICE:
-                    case WASM_OP_STRING_NEW_UTF8_ARRAY:
-                    case WASM_OP_STRING_NEW_WTF16_ARRAY:
-                    case WASM_OP_STRING_NEW_LOSSY_UTF8_ARRAY:
-                    case WASM_OP_STRING_NEW_WTF8_ARRAY:
-                    case WASM_OP_STRING_ENCODE_UTF8_ARRAY:
-                    case WASM_OP_STRING_ENCODE_WTF16_ARRAY:
-                    case WASM_OP_STRING_ENCODE_LOSSY_UTF8_ARRAY:
-                    case WASM_OP_STRING_ENCODE_WTF8_ARRAY:
-                        break;
-#endif /* end of WASM_ENABLE_STRINGREF != 0 */
-                    default:
-                        return false;
-                }
-                break;
-            }
-#endif /* end of WASM_ENABLE_GC != 0 */
-
-            case WASM_OP_MISC_PREFIX:
-            {
-                uint32 opcode1;
-
-                read_leb_uint32(p, p_end, opcode1);
-                /* opcode1 was checked in wasm_loader_prepare_bytecode and
-                   is no larger than UINT8_MAX */
-                opcode = (uint8)opcode1;
-
-                switch (opcode) {
-                    case WASM_OP_I32_TRUNC_SAT_S_F32:
-                    case WASM_OP_I32_TRUNC_SAT_U_F32:
-                    case WASM_OP_I32_TRUNC_SAT_S_F64:
-                    case WASM_OP_I32_TRUNC_SAT_U_F64:
-                    case WASM_OP_I64_TRUNC_SAT_S_F32:
-                    case WASM_OP_I64_TRUNC_SAT_U_F32:
-                    case WASM_OP_I64_TRUNC_SAT_S_F64:
-                    case WASM_OP_I64_TRUNC_SAT_U_F64:
-                        break;
-#if WASM_ENABLE_BULK_MEMORY != 0
-                    case WASM_OP_MEMORY_INIT:
-                        skip_leb_uint32(p, p_end);
-                        skip_leb_memidx(p, p_end);
-                        break;
-                    case WASM_OP_DATA_DROP:
-                        skip_leb_uint32(p, p_end);
-                        break;
-#endif /* WASM_ENABLE_BULK_MEMORY */
-#if WASM_ENABLE_BULK_MEMORY_OPT != 0
-                    case WASM_OP_MEMORY_COPY:
-                        skip_leb_memidx(p, p_end);
-                        skip_leb_memidx(p, p_end);
-                        break;
-                    case WASM_OP_MEMORY_FILL:
-                        skip_leb_memidx(p, p_end);
-                        break;
-#endif /* WASM_ENABLE_BULK_MEMORY_OPT */
-#if WASM_ENABLE_REF_TYPES != 0
-                    case WASM_OP_TABLE_INIT:
-                    case WASM_OP_TABLE_COPY:
-                        /* tableidx */
-                        skip_leb_uint32(p, p_end);
-                        /* elemidx */
-                        skip_leb_uint32(p, p_end);
-                        break;
-                    case WASM_OP_ELEM_DROP:
-                        /* elemidx */
-                        skip_leb_uint32(p, p_end);
-                        break;
-                    case WASM_OP_TABLE_SIZE:
-                    case WASM_OP_TABLE_GROW:
-                    case WASM_OP_TABLE_FILL:
-                        skip_leb_uint32(p, p_end); /* table idx */
-                        break;
-#endif /* WASM_ENABLE_REF_TYPES */
-                    default:
-                        return false;
-                }
-                break;
-            }
-
-#if WASM_ENABLE_SIMD != 0
-#if (WASM_ENABLE_WAMR_COMPILER != 0) || (WASM_ENABLE_JIT != 0) \
-    || (WASM_ENABLE_FAST_INTERP != 0)
-            case WASM_OP_SIMD_PREFIX:
-            {
-                uint32 opcode1;
-
-                read_leb_uint32(p, p_end, opcode1);
-                /* opcode1 was checked in wasm_loader_prepare_bytecode and
-                   is no larger than UINT8_MAX */
-                opcode = (uint8)opcode1;
-
-                /* follow the order of enum WASMSimdEXTOpcode in wasm_opcode.h
-                 */
-                switch (opcode) {
-                    case SIMD_v128_load:
-                    case SIMD_v128_load8x8_s:
-                    case SIMD_v128_load8x8_u:
-                    case SIMD_v128_load16x4_s:
-                    case SIMD_v128_load16x4_u:
-                    case SIMD_v128_load32x2_s:
-                    case SIMD_v128_load32x2_u:
-                    case SIMD_v128_load8_splat:
-                    case SIMD_v128_load16_splat:
-                    case SIMD_v128_load32_splat:
-                    case SIMD_v128_load64_splat:
-                    case SIMD_v128_store:
-                        /* memarg align */
-                        skip_leb_uint32(p, p_end);
-                        /* memarg offset */
-                        skip_leb_mem_offset(p, p_end);
-                        break;
-
-                    case SIMD_v128_const:
-                    case SIMD_v8x16_shuffle:
-                        /* immByte[16] immLaneId[16] */
-                        CHECK_BUF1(p, p_end, 16);
-                        p += 16;
-                        break;
-
-                    case SIMD_i8x16_extract_lane_s:
-                    case SIMD_i8x16_extract_lane_u:
-                    case SIMD_i8x16_replace_lane:
-                    case SIMD_i16x8_extract_lane_s:
-                    case SIMD_i16x8_extract_lane_u:
-                    case SIMD_i16x8_replace_lane:
-                    case SIMD_i32x4_extract_lane:
-                    case SIMD_i32x4_replace_lane:
-                    case SIMD_i64x2_extract_lane:
-                    case SIMD_i64x2_replace_lane:
-                    case SIMD_f32x4_extract_lane:
-                    case SIMD_f32x4_replace_lane:
-                    case SIMD_f64x2_extract_lane:
-                    case SIMD_f64x2_replace_lane:
-                        /* ImmLaneId */
-                        CHECK_BUF(p, p_end, 1);
-                        p++;
-                        break;
-
-                    case SIMD_v128_load8_lane:
-                    case SIMD_v128_load16_lane:
-                    case SIMD_v128_load32_lane:
-                    case SIMD_v128_load64_lane:
-                    case SIMD_v128_store8_lane:
-                    case SIMD_v128_store16_lane:
-                    case SIMD_v128_store32_lane:
-                    case SIMD_v128_store64_lane:
-                        /* memarg align */
-                        skip_leb_uint32(p, p_end);
-                        /* memarg offset */
-                        skip_leb_mem_offset(p, p_end);
-                        /* ImmLaneId */
-                        CHECK_BUF(p, p_end, 1);
-                        p++;
-                        break;
-
-                    case SIMD_v128_load32_zero:
-                    case SIMD_v128_load64_zero:
-                        /* memarg align */
-                        skip_leb_uint32(p, p_end);
-                        /* memarg offset */
-                        skip_leb_mem_offset(p, p_end);
-                        break;
-
-                    default:
-                        /*
-                         * since latest SIMD specific used almost every value
-                         * from 0x00 to 0xff, the default branch will present
-                         * all opcodes without imm
-                         * https://github.com/WebAssembly/simd/blob/main/proposals/simd/NewOpcodes.md
-                         */
-                        break;
-                }
-                break;
-            }
-#endif /* end of (WASM_ENABLE_WAMR_COMPILER != 0) || (WASM_ENABLE_JIT != 0) || \
-          (WASM_ENABLE_FAST_INTERP != 0) */
-#endif /* end of WASM_ENABLE_SIMD */
-
-#if WASM_ENABLE_SHARED_MEMORY != 0
-            case WASM_OP_ATOMIC_PREFIX:
-            {
-                uint32 opcode1;
-
-                /* atomic_op (u32_leb) + memarg (2 u32_leb) */
-                read_leb_uint32(p, p_end, opcode1);
-                /* opcode1 was checked in wasm_loader_prepare_bytecode and
-                   is no larger than UINT8_MAX */
-                opcode = (uint8)opcode1;
-
-                if (opcode != WASM_OP_ATOMIC_FENCE) {
-                    skip_leb_uint32(p, p_end);     /* align */
-                    skip_leb_mem_offset(p, p_end); /* offset */
-                }
-                else {
-                    /* atomic.fence doesn't have memarg */
-                    p++;
-                }
-                break;
-            }
-#endif
-#if WASM_ENABLE_DEBUG_INTERP != 0
-            case DEBUG_OP_BREAK:
-            {
-                WASMDebugInstance *debug_instance =
-                    wasm_exec_env_get_instance(exec_env);
-                char original_opcode[1];
-                uint64 size = 1;
-                WASMModuleInstance *module_inst =
-                    (WASMModuleInstance *)exec_env->module_inst;
-                uint64 offset = (p - 1) >= module_inst->module->load_addr
-                                    ? (p - 1) - module_inst->module->load_addr
-                                    : ~0;
-                if (debug_instance) {
-                    if (wasm_debug_instance_get_obj_mem(debug_instance, offset,
-                                                        original_opcode, &size)
-                        && size == 1) {
-                        LOG_VERBOSE("WASM loader find OP_BREAK , recover it "
-                                    "with  %02x: ",
-                                    original_opcode[0]);
-                        opcode = original_opcode[0];
-                        goto op_break_retry;
-                    }
-                }
-                break;
-            }
-#endif
-
-            default:
-                return false;
+    if (p_else_addr) {
+        if (off & BLOCK_ADDR_HAS_ELSE) {
+            bh_assert(low + 1 < func->block_table_count
+                      && table[low + 1].start_off == key);
+            *p_else_addr = code + table[low + 1].off;
+        }
+        else {
+            *p_else_addr = NULL;
         }
     }
-
-    (void)u8;
-    (void)exec_env;
-    return false;
-fail:
-    return false;
+    return true;
 }
+#endif /* end of BLOCK_ADDR_TABLE_ENABLED != 0 */
 
 #if WASM_ENABLE_FAST_INTERP != 0
 
@@ -8466,6 +7664,11 @@ typedef struct BranchBlock {
     uint8 *else_addr;
     uint8 *end_addr;
     uint32 stack_cell_num;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    /* the index of the primary slot in the block address table. For a
+     * segment of `try`, it's the slot of the current segment */
+    uint32 table_idx;
+#endif
 #if WASM_ENABLE_GC != 0
     uint32 reftype_map_num;
     /* Indicate which local is used inside current block, used to validate
@@ -8529,6 +7732,13 @@ typedef struct WASMLoaderContext {
     uint32 frame_csp_size;
     uint32 csp_num;
     uint32 max_csp_num;
+
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    /* the block address table of the function that is being loaded */
+    BlockAddr *block_table;
+    uint32 block_table_count;
+    uint32 block_table_max;
+#endif
 
 #if WASM_ENABLE_FAST_INTERP != 0
     /* frame offset stack */
@@ -8800,6 +8010,10 @@ wasm_loader_ctx_destroy(WASMLoaderContext *ctx)
             wasm_runtime_free(ctx->i32_consts);
         if (ctx->v128_consts)
             wasm_runtime_free(ctx->v128_consts);
+#endif
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+        if (ctx->block_table)
+            wasm_runtime_free(ctx->block_table);
 #endif
         wasm_runtime_free(ctx);
     }
@@ -9391,6 +8605,114 @@ wasm_loader_pop_frame_csp(WASMLoaderContext *ctx, char *error_buf,
 fail:
     return false;
 }
+
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+/* start_off of an else slot which turns out to be unnecessary */
+#define BLOCK_ADDR_UNUSED_SLOT UINT32_MAX
+
+/* Reserve slot_count slots at the tail of the block address table, the first
+ * slot is the primary slot. The slot behind the primary slot of an `if` is
+ * reserved for its else offset, it isn't known yet whether the `if` has an
+ * else branch. */
+static bool
+block_table_reserve(WASMLoaderContext *ctx, const WASMFunction *func,
+                    const uint8 *start_addr, uint32 slot_count, uint32 *p_idx,
+                    char *error_buf, uint32 error_buf_size)
+{
+    uint32 start_off = (uint32)(start_addr - func->code);
+    uint32 needed = ctx->block_table_count + slot_count, i;
+    BlockAddr *slot;
+
+    if (needed > ctx->block_table_max) {
+        uint32 new_max = ctx->block_table_max ? ctx->block_table_max : 16;
+        BlockAddr *new_table;
+
+        while (new_max < needed)
+            new_max *= 2;
+
+        if (!ctx->block_table)
+            new_table = loader_malloc((uint64)sizeof(BlockAddr) * new_max,
+                                      error_buf, error_buf_size);
+        else
+            new_table = memory_realloc(
+                ctx->block_table,
+                (uint32)sizeof(BlockAddr) * ctx->block_table_max,
+                (uint32)sizeof(BlockAddr) * new_max, error_buf, error_buf_size);
+        if (!new_table)
+            return false;
+
+        ctx->block_table = new_table;
+        ctx->block_table_max = new_max;
+    }
+
+    *p_idx = ctx->block_table_count;
+    slot = ctx->block_table + ctx->block_table_count;
+    slot[0].start_off = start_off;
+    slot[0].off = 0;
+    for (i = 1; i < slot_count; i++) {
+        slot[i].start_off = BLOCK_ADDR_UNUSED_SLOT;
+        slot[i].off = 0;
+    }
+    ctx->block_table_count = needed;
+    return true;
+}
+
+static void
+block_table_set_end(WASMLoaderContext *ctx, const WASMFunction *func,
+                    uint32 idx, const uint8 *end_addr)
+{
+    BlockAddr *slot = ctx->block_table + idx;
+    slot->off =
+        (slot->off & BLOCK_ADDR_HAS_ELSE) | (uint32)(end_addr - func->code);
+}
+
+static void
+block_table_set_else(WASMLoaderContext *ctx, const WASMFunction *func,
+                     uint32 idx, const uint8 *else_addr)
+{
+    BlockAddr *slot = ctx->block_table + idx;
+
+    bh_assert(slot[1].start_off == BLOCK_ADDR_UNUSED_SLOT);
+    slot[0].off |= BLOCK_ADDR_HAS_ELSE;
+    slot[1].start_off = slot[0].start_off;
+    slot[1].off = (uint32)(else_addr - func->code);
+}
+
+/* Drop the unused else slots and hand the table over to the function */
+static void
+block_table_finalize(WASMLoaderContext *ctx, WASMFunction *func)
+{
+    uint32 r, w = 0;
+    BlockAddr *table = ctx->block_table, *shrunk;
+
+    for (r = 0; r < ctx->block_table_count; r++) {
+        if (table[r].start_off != BLOCK_ADDR_UNUSED_SLOT)
+            table[w++] = table[r];
+    }
+
+    if (w == 0) {
+        func->block_table = NULL;
+        func->block_table_count = 0;
+        return;
+    }
+
+    /* shrink the table, keep the larger one if no memory */
+    if (w < ctx->block_table_max
+        && (shrunk = wasm_runtime_malloc((uint32)sizeof(BlockAddr) * w))) {
+        bh_memcpy_s(shrunk, (uint32)sizeof(BlockAddr) * w, table,
+                    (uint32)sizeof(BlockAddr) * w);
+        wasm_runtime_free(table);
+        table = shrunk;
+    }
+
+    func->block_table = table;
+    func->block_table_count = w;
+    /* the function owns the table now */
+    ctx->block_table = NULL;
+    ctx->block_table_count = 0;
+    ctx->block_table_max = 0;
+}
+#endif /* end of BLOCK_ADDR_TABLE_ENABLED != 0 */
 
 #if WASM_ENABLE_FAST_INTERP != 0
 
@@ -11838,6 +11160,11 @@ wasm_loader_prepare_bytecode(WASMModule *module, WASMFunction *func,
     bool return_value = false;
     WASMLoaderContext *loader_ctx;
     BranchBlock *frame_csp_tmp;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    /* the else opcode that is inserted by the loader for an `if` without
+     * an else branch */
+    bool else_is_virtual = false;
+#endif
 #if WASM_ENABLE_GC != 0
     WASMRefTypeMap *param_reftype_maps, *local_reftype_maps;
     uint32 param_reftype_map_count, local_reftype_map_count;
@@ -11890,6 +11217,14 @@ wasm_loader_prepare_bytecode(WASMModule *module, WASMFunction *func,
     local_reftype_map_count = func->local_ref_type_map_count;
 #endif
 
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    /* bit 31 of the offsets in the block address table is a flag */
+    if (func->code_size >= BLOCK_ADDR_MAX_CODE_SIZE) {
+        set_error_buf(error_buf, error_buf_size, "function body too large");
+        return false;
+    }
+#endif
+
     if (!(loader_ctx = wasm_loader_ctx_init(func, error_buf, error_buf_size))) {
         goto fail;
     }
@@ -11911,6 +11246,10 @@ wasm_loader_prepare_bytecode(WASMModule *module, WASMFunction *func,
     loader_ctx->preserved_local_offset = INT16_MAX;
 
 re_scan:
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    /* only keep the table of the last traverse */
+    loader_ctx->block_table_count = 0;
+#endif
     if (loader_ctx->code_compiled_size > 0) {
         if (!wasm_loader_ctx_reinit(loader_ctx)) {
             set_error_buf(error_buf, error_buf_size, "allocate memory failed");
@@ -12086,12 +11425,25 @@ re_scan:
             {
                 uint8 value_type;
                 BlockType block_type;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* The key of the block in the block address table, it's the
+                 * address that the interpreter and the compilers have when they
+                 * look it up */
+                uint8 *table_start;
+#endif
 #if WASM_ENABLE_FAST_INTERP != 0
                 uint32 available_params = 0;
 #endif
 
                 CHECK_BUF(p, p_end, 1);
                 value_type = read_uint8(p);
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* A value type that occupies more than one byte (e.g. a
+                 * reference type) is followed by nops, which are made by the
+                 * loader below. The block starts right behind the first byte,
+                 * but p is moved to the end of the value type. */
+                table_start = p;
+#endif
                 if (is_byte_a_type(value_type)) {
                     /* If the first byte is one of these special values:
                      * 0x40/0x7F/0x7E/0x7D/0x7C, take it as the type of
@@ -12159,6 +11511,10 @@ re_scan:
                     block_type.is_value_type = false;
                     block_type.u.type =
                         (WASMFuncType *)module->types[type_index];
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                    /* the block starts right behind the type index */
+                    table_start = p;
+#endif
 #if WASM_ENABLE_FAST_INTERP == 0
                     /* If block use type index as block type, change the opcode
                      * to new extended opcode so that interpreter can resolve
@@ -12260,6 +11616,15 @@ re_scan:
                 }
                 PUSH_CSP(LABEL_TYPE_BLOCK + (opcode - WASM_OP_BLOCK),
                          block_type, p);
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* an `if` needs one more slot for its else offset */
+                if (!block_table_reserve(
+                        loader_ctx, func, table_start,
+                        opcode == WASM_OP_IF ? 2 : 1,
+                        &(loader_ctx->frame_csp - 1)->table_idx, error_buf,
+                        error_buf_size))
+                    goto fail;
+#endif
 
                 /* Pass parameters to block */
                 if (BLOCK_HAS_PARAM(block_type)) {
@@ -12529,6 +11894,9 @@ re_scan:
             }
             case WASM_OP_DELEGATE:
             {
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                const uint8 *handler_addr = p - 1;
+#endif
                 /* check  target block is valid */
                 if (!(frame_csp_tmp = check_branch_block_for_delegate(
                           loader_ctx, &p, p_end, error_buf, error_buf_size)))
@@ -12538,6 +11906,11 @@ re_scan:
                 uint8 label_type = cur_block->label_type;
 
                 (void)label_type;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* DELEGATE ends the current segment of the try block */
+                block_table_set_end(loader_ctx, func, cur_block->table_idx,
+                                    handler_addr);
+#endif
                 /* DELEGATE ends the block */
                 POP_CSP();
                 break;
@@ -12548,6 +11921,9 @@ re_scan:
 
                 uint8 label_type = cur_block->label_type;
                 uint32 tag_index = 0;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                const uint8 *handler_addr = p - 1;
+#endif
                 pb_read_leb_int32(p, p_end, tag_index);
 
                 /* check validity of tag_index against module->tag_count */
@@ -12591,6 +11967,17 @@ re_scan:
                  */
                 cur_block->label_type = LABEL_TYPE_CATCH;
 
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* the current segment ends at this catch, a new segment
+                 * starts right behind the tag index */
+                block_table_set_end(loader_ctx, func, cur_block->table_idx,
+                                    handler_addr);
+                if (!block_table_reserve(loader_ctx, func, p, 1,
+                                         &cur_block->table_idx, error_buf,
+                                         error_buf_size))
+                    goto fail;
+#endif
+
                 /* RESET_STACK removes the values pushed in TRY or previous
                  * CATCH Blocks */
                 RESET_STACK();
@@ -12619,6 +12006,9 @@ re_scan:
             case WASM_OP_CATCH_ALL:
             {
                 BranchBlock *cur_block = loader_ctx->frame_csp - 1;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                const uint8 *handler_addr = p - 1;
+#endif
 
                 /* expecting a TRY or CATCH, anything else will be considered an
                  * error */
@@ -12632,6 +12022,17 @@ re_scan:
                 /* no immediates */
                 /* replace frame_csp by LABEL_TYPE_CATCH_ALL */
                 cur_block->label_type = LABEL_TYPE_CATCH_ALL;
+
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* the current segment ends at this catch_all, a new segment
+                 * starts right behind it */
+                block_table_set_end(loader_ctx, func, cur_block->table_idx,
+                                    handler_addr);
+                if (!block_table_reserve(loader_ctx, func, p, 1,
+                                         &cur_block->table_idx, error_buf,
+                                         error_buf_size))
+                    goto fail;
+#endif
 
                 /* RESET_STACK removes the values pushed in TRY or previous
                  * CATCH Blocks */
@@ -12666,6 +12067,13 @@ re_scan:
 
                 block->else_addr = p - 1;
                 block_type = block->block_type;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                /* the else slot of a virtual else stays unused */
+                if (!else_is_virtual)
+                    block_table_set_else(loader_ctx, func, block->table_idx,
+                                         p - 1);
+                else_is_virtual = false;
+#endif
 
 #if WASM_ENABLE_GC != 0
                 if (!wasm_loader_init_local_use_masks(
@@ -12732,6 +12140,9 @@ re_scan:
                     disable_emit = false;
                     emit_label(opcode);
 #endif
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                    else_is_virtual = true;
+#endif
                     goto handle_op_else;
                 }
 
@@ -12767,6 +12178,11 @@ re_scan:
 #endif
                 if (loader_ctx->csp_num > 0) {
                     loader_ctx->frame_csp->end_addr = p - 1;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+                    block_table_set_end(loader_ctx, func,
+                                        loader_ctx->frame_csp->table_idx,
+                                        p - 1);
+#endif
                 }
                 else {
                     /* end of function block, function will return */
@@ -17135,6 +16551,9 @@ re_scan:
     func->max_stack_cell_num = loader_ctx->max_stack_cell_num;
 #endif
     func->max_block_num = loader_ctx->max_csp_num;
+#if BLOCK_ADDR_TABLE_ENABLED != 0
+    block_table_finalize(loader_ctx, func);
+#endif
     return_value = true;
 
 fail:

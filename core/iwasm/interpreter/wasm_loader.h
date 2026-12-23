@@ -51,27 +51,29 @@ wasm_loader_load_from_sections(WASMSection *section_list, char *error_buf,
 void
 wasm_loader_unload(WASMModule *module);
 
+#if BLOCK_ADDR_TABLE_ENABLED != 0
 /**
- * Find address of related else opcode and end opcode of opcode block/loop/if
- * according to the start address of opcode.
+ * Find address of related else opcode and end opcode of opcode block/loop/if,
+ * or of the next handler (catch/catch_all/delegate/end) of a segment of
+ * opcode try, according to the start address of opcode.
  *
- * @param module the module to find
- * @param start_addr the next address of opcode block/loop/if
- * @param code_end_addr the end address of function code block
- * @param block_type the type of block, 0/1/2 denotes block/loop/if
- * @param p_else_addr returns the else addr if found
- * @param p_end_addr returns the end addr if found
- * @param error_buf returns the error log for this function
- * @param error_buf_size returns the error log string length
+ * It looks up the block address table which is built by the loader, no
+ * bytecode is scanned.
  *
- * @return true if success, false otherwise
+ * @param func the function that the block belongs to
+ * @param start_addr the next address of opcode block/loop/if/try, or the next
+ *        address of opcode catch/catch_all
+ * @param p_else_addr returns the else addr if the block is an `if` with an
+ *        else branch, otherwise NULL. It can be NULL if the else addr isn't
+ *        needed
+ * @param p_end_addr returns the end addr
+ *
+ * @return true if success, false if start_addr isn't the start of any block
  */
-
 bool
-wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
-                            const uint8 *start_addr, const uint8 *code_end_addr,
-                            uint8 block_type, uint8 **p_else_addr,
-                            uint8 **p_end_addr);
+wasm_loader_find_block_addr(const WASMFunction *func, const uint8 *start_addr,
+                            uint8 **p_else_addr, uint8 **p_end_addr);
+#endif
 
 #ifdef __cplusplus
 }

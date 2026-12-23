@@ -1591,7 +1591,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
     uint8 *frame_ref_tmp;
 #endif
     WASMBranchBlock *frame_csp = NULL;
-    BlockAddr *cache_items;
     uint8 *frame_ip_end = frame_ip + 1;
     uint8 opcode;
     uint32 i, depth, cond, count, fidx, tidx, lidx, frame_size = 0;
@@ -1600,7 +1599,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
     uint8 *else_addr, *end_addr, *maddr = NULL;
     uint32 local_idx, local_offset, global_idx;
     uint8 local_type, *global_addr;
-    uint32 cache_index, type_index, param_cell_num, cell_num;
+    uint32 type_index, param_cell_num, cell_num;
 
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
     int instructions_left = -1;
@@ -1993,16 +1992,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
             handle_op_try:
 
-                cache_index = ((uintptr_t)frame_ip)
-                              & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
-                cache_items = exec_env->block_addr_cache[cache_index];
-                if (cache_items[0].start_addr == frame_ip) {
-                    cache_items[0].start_addr = 0;
-                }
-                if (cache_items[1].start_addr == frame_ip) {
-                    cache_items[1].start_addr = 0;
-                }
-
                 /* start at the first opcode following the try and its blocktype
                  */
                 uint8 *lookup_cursor = frame_ip;
@@ -2016,9 +2005,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 do {
                     /* lookup the next CATCH, CATCH_ALL or END for this TRY */
                     if (!wasm_loader_find_block_addr(
-                            exec_env, (BlockAddr *)exec_env->block_addr_cache,
-                            lookup_cursor, (uint8 *)-1, LABEL_TYPE_TRY,
-                            &else_addr, &end_addr)) {
+                            cur_func->u.func, lookup_cursor, NULL, &end_addr)) {
                         /* something went wrong */
                         wasm_set_exception(module, "find block address failed");
                         goto got_exception;
@@ -2102,27 +2089,16 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 param_cell_num = 0;
                 cell_num = wasm_value_type_cell_num(value_type);
             handle_op_block:
-                cache_index = ((uintptr_t)frame_ip)
-                              & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
-                cache_items = exec_env->block_addr_cache[cache_index];
-                if (cache_items[0].start_addr == frame_ip) {
-                    end_addr = cache_items[0].end_addr;
-                }
-                else if (cache_items[1].start_addr == frame_ip) {
-                    end_addr = cache_items[1].end_addr;
-                }
 #if WASM_ENABLE_DEBUG_INTERP != 0
-                else if (!wasm_loader_find_block_addr(
-                             exec_env, (BlockAddr *)exec_env->block_addr_cache,
-                             frame_ip, (uint8 *)-1, LABEL_TYPE_BLOCK,
-                             &else_addr, &end_addr)) {
+                if (!wasm_loader_find_block_addr(cur_func->u.func, frame_ip,
+                                                 NULL, &end_addr)) {
                     wasm_set_exception(module, "find block address failed");
                     goto got_exception;
                 }
+#else
+                /* the end address is looked up when a br targets this block */
+                end_addr = NULL;
 #endif
-                else {
-                    end_addr = NULL;
-                }
                 PUSH_CSP(LABEL_TYPE_BLOCK, param_cell_num, cell_num, end_addr);
                 HANDLE_OP_END();
             }
@@ -2163,26 +2139,15 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 param_cell_num = 0;
                 cell_num = wasm_value_type_cell_num(value_type);
             handle_op_if:
-                cache_index = ((uintptr_t)frame_ip)
-                              & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
-                cache_items = exec_env->block_addr_cache[cache_index];
-                if (cache_items[0].start_addr == frame_ip) {
-                    else_addr = cache_items[0].else_addr;
-                    end_addr = cache_items[0].end_addr;
-                }
-                else if (cache_items[1].start_addr == frame_ip) {
-                    else_addr = cache_items[1].else_addr;
-                    end_addr = cache_items[1].end_addr;
-                }
-                else if (!wasm_loader_find_block_addr(
-                             exec_env, (BlockAddr *)exec_env->block_addr_cache,
-                             frame_ip, (uint8 *)-1, LABEL_TYPE_IF, &else_addr,
-                             &end_addr)) {
+                cond = (uint32)POP_I32();
+
+                /* the else address is only needed if the condition is false */
+                if (!wasm_loader_find_block_addr(cur_func->u.func, frame_ip,
+                                                 cond ? NULL : &else_addr,
+                                                 &end_addr)) {
                     wasm_set_exception(module, "find block address failed");
                     goto got_exception;
                 }
-
-                cond = (uint32)POP_I32();
 
                 if (cond) { /* if branch is met */
                     PUSH_CSP(LABEL_TYPE_IF, param_cell_num, cell_num, end_addr);
@@ -2242,9 +2207,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 POP_CSP_N(depth);
                 if (!frame_ip) { /* must be label pushed by WASM_OP_BLOCK */
                     if (!wasm_loader_find_block_addr(
-                            exec_env, (BlockAddr *)exec_env->block_addr_cache,
-                            (frame_csp - 1)->begin_addr, (uint8 *)-1,
-                            LABEL_TYPE_BLOCK, &else_addr, &end_addr)) {
+                            cur_func->u.func, (frame_csp - 1)->begin_addr, NULL,
+                            &end_addr)) {
                         wasm_set_exception(module, "find block address failed");
                         goto got_exception;
                     }

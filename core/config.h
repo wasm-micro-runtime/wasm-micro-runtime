@@ -580,12 +580,6 @@ unless used elsewhere */
 #endif
 #endif
 
-/* Default wasm block address cache size and conflict list size */
-#ifndef BLOCK_ADDR_CACHE_SIZE
-#define BLOCK_ADDR_CACHE_SIZE 64
-#endif
-#define BLOCK_ADDR_CONFLICT_SIZE 2
-
 /* Default max thread num per cluster. Can be overwrite by
     wasm_runtime_set_max_thread_num */
 #define CLUSTER_MAX_THREAD_NUM 4
