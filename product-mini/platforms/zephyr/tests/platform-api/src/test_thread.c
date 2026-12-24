@@ -989,6 +989,28 @@ WAMR_CONTEXT_TEST(platform_thread,
 }
 
 #if defined(CONFIG_WAMR_TEST_USER_MODE)
+static void *
+exit_supervisor_worker(void *arg)
+{
+    os_thread_exit(k_is_user_context() ? NULL : arg);
+    return NULL;
+}
+
+/* A userspace-capable build still creates supervisor workers for a
+ * supervisor caller. An explicit exit must preserve the join result. */
+ZTEST(platform_thread, test_supervisor_worker_exit_preserves_result)
+{
+    korp_tid thread;
+    void *result = NULL;
+
+    zassert_equal(os_thread_create(&thread, exit_supervisor_worker,
+                                   EXPLICIT_EXIT_RESULT,
+                                   WAMR_TEST_THREAD_STACK_SIZE),
+                  BHT_OK);
+    zassert_equal(os_thread_join(thread, &result), BHT_OK);
+    zassert_equal_ptr(result, EXPLICIT_EXIT_RESULT);
+}
+
 WAMR_CONTEXT_TEST(platform_thread, test_create_rejects_out_of_range_priority)
 {
     korp_tid thread;

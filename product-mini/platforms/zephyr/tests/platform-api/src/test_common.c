@@ -87,34 +87,110 @@ run_native_self_thread(korp_tid *result, korp_tid *repeated, k_tid_t *native)
     return k_thread_join(tid, K_SECONDS(1)) == 0 ? BHT_OK : BHT_ERROR;
 }
 
+/* Only the first binding validates native storage. A rejection after that
+ * could just mean the descriptor differs from the one already published. */
+static void
+check_worker_storage(k_tid_t owner)
+{
+    wamr_zephyr_thread_pool_t pool = wamr_test_threads;
+
+    pool.threads = NULL;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "null thread storage accepted");
+    pool = wamr_test_threads;
+    pool.stacks = NULL;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "null stack storage accepted");
+    pool = wamr_test_threads;
+    pool.thread_count = BH_ZEPHYR_THREAD_POOL_MAX_THREADS + 1U;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "oversized pool accepted");
+    pool = wamr_test_threads;
+    pool.stack_stride = pool.stack_size - 1U;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "short stack stride accepted");
+
+#if defined(CONFIG_USERSPACE)
+    pool = wamr_test_threads;
+    pool.thread_count = 1U;
+    pool.stack_stride++;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "incorrect registered stack stride accepted");
+    if (K_THREAD_STACK_RESERVED != 0U) {
+        pool.stack_stride = wamr_test_threads.stack_stride;
+        pool.stack_size = pool.stack_stride - K_THREAD_STACK_RESERVED + 1U;
+        zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                      "stack capacity exceeded");
+    }
+
+    /* Ordinary heap storage is not a registered thread or thread stack. */
+    pool = wamr_test_threads;
+    pool.thread_count = 1U;
+    pool.threads = (struct k_thread *)test_pool;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "unregistered thread accepted");
+    pool.threads = wamr_test_threads.threads;
+    pool.stacks = (k_thread_stack_t *)test_pool;
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&pool, owner), BHT_ERROR,
+                  "unregistered stack accepted");
+
+    /* A suspended native thread still owns both its object and its stack. */
+    korp_tid first, repeated;
+    k_tid_t busy = k_thread_create(
+        &native_self_thread, native_self_thread_stack,
+        K_THREAD_STACK_SIZEOF(native_self_thread_stack), record_native_self,
+        &first, &repeated, NULL, 5, 0, K_FOREVER);
+    zassert_not_null(busy);
+    pool.threads = busy;
+    pool.stacks = wamr_test_threads.stacks;
+    int busy_thread = wamr_zephyr_thread_pool_prepare(&pool, owner);
+    pool.threads = wamr_test_threads.threads;
+    pool.stacks = native_self_thread_stack;
+    pool.stack_stride = sizeof(native_self_thread_stack);
+    pool.stack_size = K_THREAD_STACK_SIZEOF(native_self_thread_stack);
+    int busy_stack = wamr_zephyr_thread_pool_prepare(&pool, owner);
+    k_thread_start(busy);
+    int joined = k_thread_join(busy, K_SECONDS(1));
+    if (joined != 0) {
+        k_thread_abort(busy);
+    }
+    zassert_equal(joined, 0);
+    zassert_equal(busy_thread, BHT_ERROR, "live thread object accepted");
+    zassert_equal(busy_stack, BHT_ERROR, "live thread stack accepted");
+    zassert_equal_ptr(first, (korp_tid)busy);
+    zassert_equal_ptr(repeated, first);
+
+    /* Its old k_tid_t is still registered, but no longer a valid root. */
+    zassert_equal(wamr_zephyr_thread_pool_prepare(&wamr_test_threads, busy),
+                  BHT_ERROR, "exited worker pool owner accepted");
+    zassert_equal(wamr_zephyr_sync_pool_prepare(&wamr_test_sync, busy),
+                  BHT_ERROR, "exited sync pool owner accepted");
+#endif
+}
+
+#if defined(CONFIG_USERSPACE)
+static void
+check_unprepared_sync_pool(void)
+{
+    korp_mutex mutex = NULL;
+    korp_cond cond = NULL;
+
+    /* Platform init can succeed before sync storage is provisioned, but
+     * allocating a mutex or condition must fail without publishing a handle. */
+    zassert_equal(bh_platform_init(), BHT_OK);
+    int mutex_rc = os_mutex_init(&mutex);
+    int cond_rc = os_cond_init(&cond);
+    bh_platform_destroy();
+    zassert_equal(mutex_rc, BHT_ERROR);
+    zassert_equal(cond_rc, BHT_ERROR);
+    zassert_is_null(mutex);
+    zassert_is_null(cond);
+}
+#endif
+
 int
 wamr_test_thread_pool_prepare(void)
 {
-#if defined(CONFIG_USERSPACE)
-    static bool bounds_checked;
-
-    if (!bounds_checked) {
-        wamr_zephyr_thread_pool_t oversized = wamr_test_threads;
-
-        /* Run before the first binding: replacement rejection must not hide
-         * acceptance of a capacity claim larger than this registered stack.
-         * Count one keeps every supplied object address genuine.
-         */
-        oversized.thread_count = 1U;
-        oversized.stack_size = 1024U * 1024U;
-        oversized.stack_stride = oversized.stack_size;
-        zassert_equal(
-            wamr_zephyr_thread_pool_prepare(&oversized, thread_pool_test_owner),
-            BHT_ERROR, "oversized registered stack was accepted");
-
-        oversized.stack_size = wamr_test_threads.stack_size;
-        oversized.stack_stride = 1024U * 1024U;
-        zassert_equal(
-            wamr_zephyr_thread_pool_prepare(&oversized, thread_pool_test_owner),
-            BHT_ERROR, "incorrect registered stack stride was accepted");
-        bounds_checked = true;
-    }
-#endif
     return wamr_zephyr_thread_pool_prepare(&wamr_test_threads,
                                            thread_pool_test_owner);
 }
@@ -127,6 +203,10 @@ wamr_test_thread_pool_setup(void)
      */
     if (thread_pool_test_owner == NULL) {
         thread_pool_test_owner = k_current_get();
+        check_worker_storage(thread_pool_test_owner);
+#if defined(CONFIG_USERSPACE)
+        check_unprepared_sync_pool();
+#endif
     }
     zassert_equal(thread_pool_test_owner, k_current_get(),
                   "pool owner must stay alive across suites");
@@ -192,11 +272,56 @@ ZTEST_SUITE(platform_thread_pool, NULL, wamr_test_thread_pool_setup, NULL, NULL,
 struct owner_probe {
     bool sync;
     bool initially_allowed;
-    int rejected;
+    const char *unexpected_match;
     bool allowed_after_rejection;
     int accepted;
     bool allowed_after_success;
 };
+
+/* A second provisioner may know the original storage addresses but have
+ * different build-time limits. Only an exact match may grant owner access. */
+static const char *
+check_pool_limits(bool sync, k_tid_t owner)
+{
+    if (sync) {
+        wamr_zephyr_sync_pool_t pool = wamr_test_sync;
+        if (wamr_zephyr_sync_pool_prepare(&wamr_replacement_sync, owner)
+            != BHT_ERROR) {
+            return "sync storage";
+        }
+        pool.mutex_count--;
+        if (wamr_zephyr_sync_pool_prepare(&pool, owner) != BHT_ERROR) {
+            return "mutex capacity";
+        }
+        pool = wamr_test_sync;
+        pool.condvar_count--;
+        if (wamr_zephyr_sync_pool_prepare(&pool, owner) != BHT_ERROR) {
+            return "condition capacity";
+        }
+        pool.condvars = NULL;
+        pool.condvar_count = 0;
+        if (wamr_zephyr_sync_pool_prepare(&pool, owner) != BHT_ERROR) {
+            return "mutex-only configuration";
+        }
+    }
+    else {
+        wamr_zephyr_thread_pool_t pool = wamr_test_threads;
+        if (wamr_zephyr_thread_pool_prepare(&wamr_replacement_threads, owner)
+            != BHT_ERROR) {
+            return "worker storage";
+        }
+        pool.thread_count--;
+        if (wamr_zephyr_thread_pool_prepare(&pool, owner) != BHT_ERROR) {
+            return "worker capacity";
+        }
+        pool = wamr_test_threads;
+        pool.stack_size /= 2U;
+        if (wamr_zephyr_thread_pool_prepare(&pool, owner) != BHT_ERROR) {
+            return "worker stack size";
+        }
+    }
+    return NULL;
+}
 
 static void
 probe_owner_grants(void *arg, void *unused1, void *unused2)
@@ -209,10 +334,7 @@ probe_owner_grants(void *arg, void *unused1, void *unused2)
     /* The owner is a known live thread. Query access from a provisioner
      * created without K_INHERIT_PERMS, not from the privileged test runner. */
     probe->initially_allowed = k_object_is_valid(owner, K_OBJ_THREAD);
-    probe->rejected =
-        probe->sync
-            ? wamr_zephyr_sync_pool_prepare(&wamr_replacement_sync, owner)
-            : wamr_zephyr_thread_pool_prepare(&wamr_replacement_threads, owner);
+    probe->unexpected_match = check_pool_limits(probe->sync, owner);
     probe->allowed_after_rejection = k_object_is_valid(owner, K_OBJ_THREAD);
     probe->accepted =
         probe->sync ? wamr_zephyr_sync_pool_prepare(&wamr_test_sync, owner)
@@ -236,7 +358,8 @@ ZTEST(platform_thread_pool, test_only_successful_prepare_grants_owner_access)
         }
         zassert_equal(joined, 0);
         zassert_false(probe.initially_allowed);
-        zassert_equal(probe.rejected, BHT_ERROR);
+        zassert_is_null(probe.unexpected_match, "accepted a change to %s",
+                        probe.unexpected_match);
         zassert_false(probe.allowed_after_rejection,
                       "%s replacement granted owner access",
                       sync ? "sync" : "thread");
@@ -396,10 +519,13 @@ sync_pool_setup(void)
      * before the descriptor-validation case.
      */
     sync_pool_test_owner = k_current_get();
-    zassert_equal(
-        wamr_zephyr_sync_pool_prepare(&wamr_test_sync, sync_pool_test_owner),
-        BHT_OK, "sync pool setup failed");
+#if defined(CONFIG_USERSPACE)
+    return wamr_test_thread_pool_setup();
+#else
+    zassert_equal(wamr_test_sync_pool_prepare(), BHT_OK,
+                  "sync pool setup failed");
     return NULL;
+#endif
 }
 
 ZTEST_SUITE(platform_sync_pool, NULL, sync_pool_setup, NULL, NULL, NULL);

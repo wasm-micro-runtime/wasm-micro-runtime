@@ -22,11 +22,15 @@ The platform API runs kernel scenarios on `native_sim` and `qemu_arc/qemu_arc_hs
 
 All roots build WAMR through the Zephyr module. Userspace runtime globals use `ztest_mem_partition` for `platform-api/` and `wamr_partition` for the other roots.
 
-Supervisor-only cases provision or inspect objects before user execution:
+Before the first binding, the supervisor fixture checks worker storage and layout. With userspace enabled it also rejects unregistered or busy storage and exited owners, and verifies that missing sync storage fails cleanly before normal startup.
+
+Supervisor-only cases include:
 
 | Case | Supervisor role |
 | --- | --- |
 | `platform_thread_pool.test_prepare_validates_and_preserves_pool` | Validate thread/stack descriptors and registered-object provisioning. |
+| `platform_thread_pool.test_only_successful_prepare_grants_owner_access` | Check that a provisioner without inherited permissions gains access only for matching storage and limits. |
+| `platform_thread.test_supervisor_worker_exit_preserves_result` | In a userspace build, verify a supervisor-created worker stays privileged and returns its explicit exit value to the joiner. |
 | `platform_thread_pool.test_self_thread_identifies_native_callers` | Verify native callers are identified by their own `k_tid_t` before, during and after the runtime, and are never accepted as workers. |
 | `platform_sync_pool.test_prepare_validates_and_preserves_sync_pool` | Validate native storage, capacities, overlapping ranges, and initialization. |
 | `platform_sync_pool.test_concurrent_prepare_is_idempotent_and_rejects_replacement` | Check retries after preparation completes. |
