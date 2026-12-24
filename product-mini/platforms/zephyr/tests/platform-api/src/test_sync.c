@@ -488,6 +488,8 @@ run_shutdown_recovery(bool leak_mutex, struct shutdown_recovery_result *result)
 {
     korp_mutex mutex = NULL;
     korp_cond cond = NULL;
+    int cond_release = BHT_ERROR;
+    bool still_inited = false;
 
     memset(result, 0, sizeof(*result));
     result->leaked_init_result = BHT_ERROR;
@@ -497,6 +499,11 @@ run_shutdown_recovery(bool leak_mutex, struct shutdown_recovery_result *result)
     result->recovered_destroy_result = BHT_ERROR;
     result->initial_identity = os_self_thread();
     result->initial_inited = wamr_zephyr_thread_test_sys_inited();
+    /* With both kinds live, releasing the condition first must not finish
+     * the pending shutdown while the mutex still needs its pool. */
+    if (leak_mutex) {
+        zassert_equal(os_cond_init(&cond), BHT_OK);
+    }
     result->leaked_init_result =
         leak_mutex ? os_mutex_init(&mutex) : os_cond_init(&cond);
 
@@ -504,6 +511,10 @@ run_shutdown_recovery(bool leak_mutex, struct shutdown_recovery_result *result)
     wasm_runtime_destroy();
     result->refused_inited = wamr_zephyr_thread_test_sys_inited();
 
+    if (leak_mutex && cond != NULL) {
+        cond_release = os_cond_destroy(&cond);
+        still_inited = wamr_zephyr_thread_test_sys_inited();
+    }
     if (leak_mutex && mutex != NULL) {
         result->leaked_destroy_result = os_mutex_destroy(&mutex);
     }
@@ -530,6 +541,11 @@ run_shutdown_recovery(bool leak_mutex, struct shutdown_recovery_result *result)
     os_thread_sys_destroy();
     result->final_inited = wamr_zephyr_thread_test_sys_inited();
     result->final_identity = os_self_thread();
+    if (leak_mutex) {
+        zassert_equal(cond_release, BHT_OK);
+        zassert_true(still_inited,
+                     "shutdown finished before the last mutex was released");
+    }
 }
 
 static void
@@ -835,17 +851,23 @@ WAMR_CONTEXT_TEST(platform_sync, test_condition_is_reusable)
     for (int i = 0; i < 2; ++i) {
         korp_tid thread;
 
-        reset_condition_waiter(waiter, waiter->mutex, waiter->cond, 0U);
+        /* Reuse the same condition through both indefinite wait APIs. */
+        reset_condition_waiter(waiter, waiter->mutex, waiter->cond,
+                               i == 0 ? 0U : BHT_WAIT_FOREVER);
         zassert_equal(os_thread_create(&thread, wait_for_condition, waiter,
                                        WAMR_TEST_THREAD_STACK_SIZE),
                       BHT_OK, "thread creation failed");
         signal_waiter(waiter);
-        join_waiter(thread, waiter);
+        zassert_equal(os_thread_join(thread, NULL), BHT_OK);
+        if (waiter->result != BHT_OK) {
+            break;
+        }
     }
     zassert_equal(os_cond_destroy(waiter->cond), BHT_OK,
                   "condition destroy failed");
     zassert_equal(os_mutex_destroy(waiter->mutex), BHT_OK,
                   "mutex destroy failed");
+    zassert_equal(waiter->result, BHT_OK, "condition wait failed");
 }
 
 ZTEST(platform_sync, test_condvar_wait_requires_a_grant)
@@ -984,7 +1006,7 @@ WAMR_CONTEXT_TEST(platform_sync_pool,
 #if defined(CONFIG_USERSPACE)
     korp_mutex mutexes[TEST_MUTEX_POOL_COUNT + 1] = { NULL };
     korp_cond independent_cond = NULL;
-    korp_mutex recovered = NULL;
+    korp_mutex *retry = &mutexes[TEST_MUTEX_POOL_COUNT];
     int init_results[TEST_MUTEX_POOL_COUNT + 1];
     int independent_cond_result;
     int independent_cond_destroy_result = BHT_ERROR;
@@ -1005,9 +1027,12 @@ WAMR_CONTEXT_TEST(platform_sync_pool,
             cleanup_succeeded = false;
         }
     }
-    recovery_result = os_mutex_init(&recovered);
+    zassert_is_null(*retry, "exhaustion published a mutex handle");
+    zassert_equal(os_mutex_lock(retry), BHT_ERROR);
+    zassert_equal(os_mutex_unlock(retry), BHT_ERROR);
+    recovery_result = os_mutex_init(retry);
     if (recovery_result == BHT_OK) {
-        recovery_destroy_result = os_mutex_destroy(&recovered);
+        recovery_destroy_result = os_mutex_destroy(retry);
     }
 
     for (int i = 0; i < TEST_MUTEX_POOL_COUNT; i++) {
@@ -1036,7 +1061,7 @@ WAMR_CONTEXT_TEST(platform_sync_pool,
 #if defined(CONFIG_USERSPACE)
     korp_cond conditions[TEST_COND_POOL_COUNT + 1] = { NULL };
     korp_mutex independent_mutex = NULL;
-    korp_cond recovered = NULL;
+    korp_cond *retry = &conditions[TEST_COND_POOL_COUNT];
     int init_results[TEST_COND_POOL_COUNT + 1];
     int independent_mutex_result;
     int independent_mutex_destroy_result = BHT_ERROR;
@@ -1057,9 +1082,11 @@ WAMR_CONTEXT_TEST(platform_sync_pool,
             cleanup_succeeded = false;
         }
     }
-    recovery_result = os_cond_init(&recovered);
+    zassert_is_null(*retry, "exhaustion published a condition handle");
+    zassert_equal(os_cond_signal(retry), BHT_ERROR);
+    recovery_result = os_cond_init(retry);
     if (recovery_result == BHT_OK) {
-        recovery_destroy_result = os_cond_destroy(&recovered);
+        recovery_destroy_result = os_cond_destroy(retry);
     }
 
     for (int i = 0; i < TEST_COND_POOL_COUNT; i++) {
@@ -1091,9 +1118,9 @@ WAMR_CONTEXT_TEST(platform_sync,
     korp_mutex replacement = NULL;
     int init_result = os_mutex_init(&original);
     int first_destroy_result = BHT_ERROR;
-    int replacement_init_result = BHT_ERROR;
     int stale_lock_result = BHT_ERROR;
     int stale_unlock_result = BHT_ERROR;
+    int replacement_unlock_result = BHT_ERROR;
     int stale_destroy_result = BHT_ERROR;
     int replacement_destroy_result = BHT_ERROR;
 
@@ -1102,11 +1129,12 @@ WAMR_CONTEXT_TEST(platform_sync,
         first_destroy_result = os_mutex_destroy(&original);
     }
     if (first_destroy_result == BHT_OK) {
-        replacement_init_result = os_mutex_init(&replacement);
+        zassert_equal(os_mutex_init(&replacement), BHT_OK,
+                      "replacement mutex init failed");
+        zassert_equal(os_mutex_lock(&replacement), BHT_OK);
         stale_lock_result = os_mutex_lock(&stale);
-        if (stale_lock_result == BHT_OK) {
-            stale_unlock_result = os_mutex_unlock(&stale);
-        }
+        stale_unlock_result = os_mutex_unlock(&stale);
+        replacement_unlock_result = os_mutex_unlock(&replacement);
         stale_destroy_result = os_mutex_destroy(&stale);
     }
     if (replacement != NULL) {
@@ -1119,12 +1147,12 @@ WAMR_CONTEXT_TEST(platform_sync,
     zassert_equal(init_result, BHT_OK, "original mutex init failed");
     zassert_equal(first_destroy_result, BHT_OK,
                   "original mutex destroy failed");
-    zassert_equal(replacement_init_result, BHT_OK,
-                  "replacement mutex init failed");
     zassert_equal(stale_lock_result, BHT_ERROR,
                   "stale mutex handle locked replacement slot");
+    zassert_equal(replacement_unlock_result, BHT_OK,
+                  "stale unlock released the replacement mutex");
     zassert_equal(stale_unlock_result, BHT_ERROR,
-                  "stale mutex handle unexpectedly needed cleanup");
+                  "stale mutex handle accepted for unlock");
     zassert_equal(stale_destroy_result, BHT_ERROR,
                   "stale mutex handle destroyed replacement slot");
     zassert_equal(replacement_destroy_result, BHT_OK,
@@ -1179,6 +1207,94 @@ WAMR_CONTEXT_TEST(platform_sync,
     ztest_test_skip();
 #endif
 }
+
+#if defined(CONFIG_USERSPACE)
+static void *
+try_foreign_unlock(void *arg)
+{
+    return os_mutex_unlock(arg) == BHT_ERROR ? arg : NULL;
+}
+
+WAMR_CONTEXT_TEST(platform_sync, test_peer_cannot_release_owned_mutex)
+{
+    korp_tid peer;
+    void *result = NULL;
+
+    zassert_equal(os_mutex_init(&test_mutex), BHT_OK);
+    zassert_equal(os_mutex_lock(&test_mutex), BHT_OK);
+    int created = os_thread_create(&peer, try_foreign_unlock, &test_mutex,
+                                   WAMR_TEST_THREAD_STACK_SIZE);
+    if (created == BHT_OK) {
+        zassert_equal(os_thread_join(peer, &result), BHT_OK);
+    }
+    int released = os_mutex_unlock(&test_mutex);
+    zassert_equal(os_mutex_destroy(&test_mutex), BHT_OK);
+    zassert_equal(created, BHT_OK);
+    zassert_equal_ptr(result, &test_mutex, "peer unlock was not rejected");
+    zassert_equal(released, BHT_OK, "peer changed mutex ownership");
+}
+
+WAMR_CONTEXT_TEST(platform_sync, test_wait_rejects_retired_handles_after_reuse)
+{
+    korp_mutex mutex, old_mutex;
+    korp_cond cond, old_cond;
+
+    zassert_equal(os_mutex_init(&old_mutex), BHT_OK);
+    zassert_equal(os_cond_init(&old_cond), BHT_OK);
+    korp_mutex stale_mutex = old_mutex;
+    korp_cond stale_cond = old_cond;
+    zassert_equal(os_cond_destroy(&old_cond), BHT_OK);
+    zassert_equal(os_mutex_destroy(&old_mutex), BHT_OK);
+    zassert_is_null(old_cond);
+    zassert_is_null(old_mutex);
+
+    /* Destroy clears the original variables, but not copies held by a
+     * caller. Neither may refer to the next user of the pooled objects. */
+    zassert_equal(os_mutex_init(&mutex), BHT_OK);
+    zassert_equal(os_cond_init(&cond), BHT_OK);
+    int repeat_cond_destroy = os_cond_destroy(&old_cond);
+    int repeat_mutex_destroy = os_mutex_destroy(&old_mutex);
+    zassert_equal(os_mutex_lock(&mutex), BHT_OK);
+    int cleared_cv = os_cond_reltimedwait(&old_cond, &mutex, 1000U);
+    int cleared_lock = os_cond_reltimedwait(&cond, &old_mutex, 1000U);
+    int stale_cv = os_cond_reltimedwait(&stale_cond, &mutex, 1000U);
+    int stale_lock = os_cond_reltimedwait(&cond, &stale_mutex, 1000U);
+    int live = os_cond_reltimedwait(&cond, &mutex, 1000U);
+    zassert_equal(os_mutex_unlock(&mutex), BHT_OK);
+    zassert_equal(os_cond_destroy(&cond), BHT_OK);
+    zassert_equal(os_mutex_destroy(&mutex), BHT_OK);
+    zassert_equal(repeat_cond_destroy, BHT_ERROR);
+    zassert_equal(repeat_mutex_destroy, BHT_ERROR);
+    zassert_equal(cleared_cv, BHT_ERROR);
+    zassert_equal(cleared_lock, BHT_ERROR);
+    zassert_equal(stale_cv, BHT_ERROR);
+    zassert_equal(stale_lock, BHT_ERROR);
+    zassert_equal(live, ETIMEDOUT, "rejected wait damaged replacement pair");
+}
+
+WAMR_CONTEXT_TEST(platform_sync, test_wait_requires_one_mutex_acquisition)
+{
+    korp_mutex mutex;
+    korp_cond cond;
+
+    zassert_equal(os_recursive_mutex_init(&mutex), BHT_OK);
+    zassert_equal(os_cond_init(&cond), BHT_OK);
+    int unlocked = os_cond_reltimedwait(&cond, &mutex, 1000U);
+    zassert_equal(os_mutex_lock(&mutex), BHT_OK);
+    zassert_equal(os_mutex_lock(&mutex), BHT_OK);
+    int recursive = os_cond_reltimedwait(&cond, &mutex, 1000U);
+    /* Rejection must leave both acquisitions intact. Dropping just one
+     * must restore the ordinary wait and reacquire semantics. */
+    zassert_equal(os_mutex_unlock(&mutex), BHT_OK);
+    int single = os_cond_reltimedwait(&cond, &mutex, 1000U);
+    zassert_equal(os_mutex_unlock(&mutex), BHT_OK);
+    zassert_equal(os_cond_destroy(&cond), BHT_OK);
+    zassert_equal(os_mutex_destroy(&mutex), BHT_OK);
+    zassert_equal(unlocked, BHT_ERROR);
+    zassert_equal(recursive, BHT_ERROR);
+    zassert_equal(single, ETIMEDOUT);
+}
+#endif
 
 WAMR_CONTEXT_TEST(platform_sync, test_mutex_destroy_rejects_active_operation)
 {

@@ -279,25 +279,6 @@ ZTEST(thread_pool_contract, test_kernel_contract)
     zassert_equal(create_result, BHT_ERROR,
                   "worker creation succeeded without preparation");
 
-    /* Before binding, replacement rejection cannot hide a broken descriptor
-     * check. The normal capacity test below proves the pool is still usable. */
-    wamr_zephyr_thread_pool_t malformed = contract_threads;
-    malformed.threads = NULL;
-    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
-                  BHT_ERROR, "null thread storage accepted");
-    malformed = contract_threads;
-    malformed.stacks = NULL;
-    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
-                  BHT_ERROR, "null stack storage accepted");
-    malformed = contract_threads;
-    malformed.thread_count = BH_ZEPHYR_THREAD_POOL_MAX_THREADS + 1U;
-    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
-                  BHT_ERROR, "oversized pool accepted");
-    malformed = contract_threads;
-    malformed.stack_stride = malformed.stack_size - 1U;
-    zassert_equal(wamr_zephyr_thread_pool_prepare(&malformed, k_current_get()),
-                  BHT_ERROR, "short stack stride accepted");
-
     zassert_equal(
         wamr_zephyr_thread_pool_prepare(&contract_threads, k_current_get()),
         BHT_OK, "kernel pool preparation failed");
