@@ -71,10 +71,10 @@ python3 build_and_run.py --sim qemu_arc tests/usermode-faults
 python3 build_and_run.py --sim qemu_arc user-mode-multi-thread
 ```
 
-Add `--no-docker` inside an already configured Zephyr workspace. General environment setup and CI invocation are in the [platform README](../README.md). Run wrapper regression tests from the repository root with:
+Add `--no-docker` inside an already configured Zephyr workspace. General environment setup and CI invocation are in the [platform README](../README.md). Run the wrapper and CI report regression tests from the repository root without building Zephyr:
 
 ```sh
-python3 -m unittest product-mini/platforms/zephyr/tests/test_build_and_run.py
+python3 -m unittest discover -s product-mini/platforms/zephyr/tests
 ```
 
 Ordinary reports live under `build/twister-<root>-<sims>/`: `twister.json` contains scenario and case results, XML reports support CI consumers, and `<platform>/<scenario>/handler.log` contains target output. The streamed log is `build/logs/<root>-<sims>.log`. Root separators become hyphens and simulators are hyphen-joined (e.g. `tests-platform-api-native_sim-qemu_arc`). The wrapper forwards Twister's exit status; inspect scenario and case statuses, not console text alone.

@@ -272,10 +272,10 @@ Every layer reports what happened, so a failure is visible both in the output an
 
 ## Testing with twister
 
-The samples and the Ztest suites under `tests/` are twister test cases: `sample.yaml` and `testcase.yaml` list the scenarios, the platforms they may run on and the expected console output. [build_and_run.py](./build_and_run.py) is a thin wrapper around twister, either in the Docker image or, with `--no-docker`, in the current environment — which is exactly what CI does. Given no test root and no `--sim`, it hands twister this whole directory and every simulator and lets the `sample.yaml` and `testcase.yaml` files decide what runs where, so nothing keeps a second copy of that mapping:
+The samples and the Ztest suites under `tests/` are twister test cases: `sample.yaml` and `testcase.yaml` list the scenarios, the platforms they may run on and the expected console output. [build_and_run.py](./build_and_run.py) runs twister in Docker or, with `--no-docker`, in the current environment. Given no test root and no `--sim`, it hands twister this whole directory and every simulator. The YAML files decide what runs where:
 
 ```shell
-python3 build_and_run.py                        # what CI runs
+python3 build_and_run.py                        # all samples and tests
 python3 build_and_run.py --sim qemu_arc user-mode
 ```
 
@@ -293,14 +293,17 @@ west twister -T application/simple -p native_sim \
 
 `tests/` asserts WAMR contracts on native simulation and QEMU ARC; userspace and isolated memory-domain faults run on ARC. The [tests README](./tests/README.md) covers scope, contexts, intentional skips, commands, and reports.
 
-### Informational coverage in CI
+### Smoke validation and coverage in CI
 
 Ordinary CI measures the complete native simulator smoke matrix and runs QEMU ARC separately without coverage:
 
 ```sh
 python3 build_and_run.py --no-docker --coverage --sim native_sim
 python3 build_and_run.py --no-docker --sim qemu_arc
+python3 ci_twister_summary.py
 ```
+
+The summary reads the two smoke reports without rebuilding. Each scenario in [REQUIRED](./ci_twister_summary.py) must appear once on its expected board, be runnable and pass at least one case with no failures. Individual cases can skip. Filtered scenarios and the build-only `simple-http` sample do not count as executions.
 
 Manual runs also measure ARC kernel and userspace separately. For the core API coverage scope, required reports and local commands, see the [tests README](./tests/README.md#informational-coverage).
 
@@ -323,7 +326,7 @@ On stock Zephyr v4.4.0 through v4.4.2, WAMR reacquires the mutex after a conditi
 4. Add a `sample.yaml` declaring the twister scenarios: the platforms the sample may run on and the `PASS:` line its console output must carry. Follow the exit code convention in [Reporting results](#reporting-results) so that a failure is visible in the exit status too.
 5. Add a row to the [Samples](#samples) table and a `README.md` in the sample directory covering only what is specific to it.
 
-CI needs no change: it runs twister over this whole directory, so a sample is picked up as soon as it has a `sample.yaml`, on the platforms that file allows. The same holds for a Ztest suite under `tests/` and its `testcase.yaml`.
+Twister discovers new samples and Ztest suites automatically. Add a scenario to `REQUIRED` in `ci_twister_summary.py` only if CI should fail when it stops running on a specific board.
 
 ## Configuring the runtime
 

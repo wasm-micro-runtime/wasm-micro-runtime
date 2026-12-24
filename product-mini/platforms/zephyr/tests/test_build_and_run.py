@@ -129,6 +129,13 @@ class TwisterCommandTest(unittest.TestCase):
         tokens = shlex.split(command)
         self.assertEqual(tokens[tokens.index("-s") + 1], scenario)
 
+    def test_smoke_reports_include_filtered_scenarios(self):
+        for board in ("native_sim", "qemu_arc"):
+            command = MODULE.twister_command(
+                None, [board], False, coverage=board == "native_sim"
+            )
+            self.assertIn("--report-filtered", shlex.split(command))
+
     def test_coverage_forwards_zephyr_3_7_gcovr_options(self):
         command = MODULE.twister_command(
             Path("tests/platform-api"), ["native_sim"], False, coverage=True

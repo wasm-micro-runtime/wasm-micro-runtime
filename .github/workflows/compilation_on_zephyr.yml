@@ -74,6 +74,7 @@ jobs:
         !samples/workload/**
         tests/wamr-test-suites/**
         wamr-compiler/**
+        zephyr/**
   # One job, not a matrix: twister is handed every sample and every Ztest
   # suite at once and already knows which may run where, from the
   # platform_allow of each sample.yaml or testcase.yaml, and filters the rest
@@ -163,34 +164,12 @@ jobs:
             --no-docker --sim qemu_arc
         working-directory: modules/wasm-micro-runtime
 
-      - name: Summarize twister results
+      - name: Validate and summarize Twister smoke results
         if: always()
         shell: bash
-        # The job already fails when twister does, since build_and_run.py
-        # forwards its exit status. This turns the twister report into a
-        # readable per-scenario summary in the job page.
-        run: |
-          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-          import glob, json
-
-          report = glob.glob(
-              "product-mini/platforms/zephyr/build/twister-*/twister.json")
-          if not report:
-              print("no twister report was produced")
-              raise SystemExit(0)
-
-          print("| Scenario | Platform | Status |")
-          print("| --- | --- | --- |")
-          for path in report:
-              with open(path) as f:
-                  data = json.load(f)
-              for item in data.get("testsuites", []):
-                  print("| {} | {} | {} |".format(
-                      item.get("name"), item.get("platform"),
-                      item.get("status", "unknown")))
-
-          EOF
-        working-directory: modules/wasm-micro-runtime
+        # Twister can exit successfully even if a required scenario never ran.
+        working-directory: modules/wasm-micro-runtime/product-mini/platforms/zephyr
+        run: python3 ci_twister_summary.py >> "$GITHUB_STEP_SUMMARY"
 
       - name: Measure ARC kernel and userspace separately
         if: github.event_name == 'workflow_dispatch'

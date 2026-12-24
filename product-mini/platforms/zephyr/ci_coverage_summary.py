@@ -7,18 +7,16 @@ import json
 import sys
 from pathlib import Path
 
-from build_and_run import artifact_name
+from build_and_run import BOARDS, artifact_name
+from ci_twister_summary import read_report
 
 CORE = ("zephyr_platform.c", "zephyr_thread.c", "zephyr_time.c", "zephyr_clock.c")
 
 
 def measure(directory, scenario=None):
     if scenario:
-        suites = json.loads((directory / "twister.json").read_text())["testsuites"]
-        matches = [s for s in suites if s["name"].rsplit("/", 1)[-1] == scenario
-                   and s["platform"] == "qemu_arc/qemu_arc_hs"]
-        if (len(matches) != 1 or matches[0]["status"] != "passed"
-                or matches[0].get("runnable") is not True):
+        results = read_report(directory, BOARDS["qemu_arc"])
+        if scenario not in results or results[scenario][0] != "passed":
             raise ValueError(f"expected one passing ARC run of {scenario}")
     files = json.loads((directory / "coverage.json").read_text())["files"]
     by_path = {f["file"].replace("\\", "/"): f for f in files}
