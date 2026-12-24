@@ -25,10 +25,11 @@ class ArcMeasurementTest(unittest.TestCase):
         self.write_report("passed")
         self.write_trace()
 
-    def write_report(self, status):
+    def write_report(self, status, cases=("passed",)):
         (self.path / "twister.json").write_text(json.dumps({"testsuites": [{
             "name": "tests/platform-api/" + self.scenario,
             "platform": "qemu_arc/qemu_arc_hs", "status": status, "runnable": True,
+            "testcases": [{"status": case} for case in cases],
         }]}))
 
     def write_trace(self):
@@ -56,6 +57,12 @@ class ArcMeasurementTest(unittest.TestCase):
         path.write_text(json.dumps(data))
         with self.assertRaises(ValueError):
             summary.measure(self.path, self.scenario)
+
+    def test_trace_cannot_substitute_for_executed_passing_cases(self):
+        for cases in ((), ("skipped",), ("passed", "failed"), ("passed", None)):
+            with self.subTest(cases=cases), self.assertRaises(ValueError):
+                self.write_report("passed", cases)
+                summary.measure(self.path, self.scenario)
 
     def test_missing_or_incomplete_trace_is_not_a_measurement(self):
         (self.path / "coverage.json").unlink()

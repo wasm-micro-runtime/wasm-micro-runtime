@@ -214,6 +214,9 @@ def twister_command(relative, simulators, use_docker, coverage=False, scenario=N
         # source tree, so parallel configurations of the same checkout race
         f" --jobs 1"
     )
+    if relative is None:
+        # Zephyr 3.7 otherwise omits filtered scenarios from the smoke JSON.
+        command += " --report-filtered"
     if coverage:
         command += (
             f" --coverage --coverage-basedir {shlex.quote(module_dir)}"
