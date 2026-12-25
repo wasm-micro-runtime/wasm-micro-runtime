@@ -11247,9 +11247,13 @@ wasm_loader_check_br(WASMLoaderContext *loader_ctx, uint32 depth, uint8 opcode,
         frame_ref -= cell_num;
         available_stack_cell -= cell_num;
 #if WASM_ENABLE_GC != 0
-        if (is_type_multi_byte) {
+        /* The stack's reftype map follows the type on the stack, which can
+           differ from the block type, e.g. ref.null none has no entry */
+        if (wasm_is_type_multi_byte_type(*frame_ref)) {
             frame_reftype_map--;
             available_reftype_map--;
+        }
+        if (is_type_multi_byte) {
             reftype_map--;
         }
 #endif
@@ -11481,9 +11485,13 @@ check_block_stack(WASMLoaderContext *loader_ctx, BranchBlock *block,
         frame_ref -= wasm_value_type_cell_num(return_types[i]);
         available_stack_cell -= wasm_value_type_cell_num(return_types[i]);
 #if WASM_ENABLE_GC != 0
-        if (is_type_multi_byte) {
+        /* The stack's reftype map follows the type on the stack, which can
+           differ from the block type, e.g. ref.null none has no entry */
+        if (wasm_is_type_multi_byte_type(*frame_ref)) {
             frame_reftype_map--;
             available_reftype_map--;
+        }
+        if (is_type_multi_byte) {
             return_reftype_map--;
         }
 #endif

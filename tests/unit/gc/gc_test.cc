@@ -10,6 +10,8 @@
 #include "wasm_export.h"
 #include "wasm_runtime_common.h"
 
+#include <vector>
+
 class WasmGCTest : public testing::Test
 {
   protected:
@@ -130,4 +132,37 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
 
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
+}
+
+TEST_F(WasmGCTest, Test_block_result_ref_types)
+{
+    const struct {
+        const char *file;
+        std::vector<const char *> funcs;
+    } cases[] = {
+        { "block_ref_null_none.wasm", { "br", "end" } },
+        { "block_concrete_refs.wasm",
+          { "br", "end", "br_super", "end_super" } },
+    };
+
+    for (const auto &c : cases) {
+        ASSERT_TRUE(load_wasm_file(c.file)) << c.file << ": " << error_buf;
+        module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                               sizeof(error_buf));
+        ASSERT_NE(module_inst, nullptr) << error_buf;
+        exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+        ASSERT_NE(exec_env, nullptr);
+
+        for (const char *name : c.funcs) {
+            func_inst = wasm_runtime_lookup_function(module_inst, name);
+            ASSERT_NE(func_inst, nullptr) << name;
+            EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, NULL))
+                << name;
+        }
+
+        wasm_runtime_destroy_exec_env(exec_env);
+        wasm_runtime_deinstantiate(module_inst);
+    }
+
+    ASSERT_FALSE(load_wasm_file("block_ref_mismatch.wasm"));
 }

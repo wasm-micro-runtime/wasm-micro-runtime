@@ -28,6 +28,9 @@ target_link_libraries(gc_test gtest_main)
 # the .wasm files cannot be regenerated during the build and are copied as-is.
 wamr_unit_test_copy_wasm_files(gc_test
   FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/block_concrete_refs.wasm
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/block_ref_mismatch.wasm
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/block_ref_null_none.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/func1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/func2.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/global1.wasm
