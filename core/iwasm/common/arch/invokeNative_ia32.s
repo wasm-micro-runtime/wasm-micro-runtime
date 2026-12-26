@@ -9,6 +9,9 @@
 .globl invokeNative
     .type   invokeNative, @function
 invokeNative:
+#if defined(__linux__) && defined(__ELF__)
+    endbr32
+#endif
 #else
 .globl _invokeNative
 _invokeNative:
@@ -36,5 +39,13 @@ skip_push_args:
     ret
 
 #if defined(__linux__) && defined(__ELF__)
+    .pushsection .note.gnu.property, "a", %note
+    .p2align 2
+    .long 4, 12, 5          /* namesz, descsz, NT_GNU_PROPERTY_TYPE_0 */
+    .asciz "GNU"
+    .long 0xc0000002, 4     /* GNU_PROPERTY_X86_FEATURE_1_AND, size */
+    .long 1                 /* GNU_PROPERTY_X86_FEATURE_1_IBT */
+    .popsection
+
 .section .note.GNU-stack,"",%progbits
 #endif
