@@ -6,7 +6,9 @@
         .align  2
 #ifndef BH_PLATFORM_DARWIN
         .globl invokeNative
+#ifndef BH_PLATFORM_WINDOWS
         .type  invokeNative, function
+#endif
 invokeNative:
 #if defined(__linux__) && defined(__ELF__)
         hint    #34             /* bti c */
