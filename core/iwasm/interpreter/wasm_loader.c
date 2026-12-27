@@ -8485,6 +8485,11 @@ typedef struct BranchBlock {
      * to copy the stack operands to the loop block's arguments in
      * wasm_loader_emit_br_info for opcode br. */
     uint16 start_dynamic_offset;
+#if WASM_ENABLE_GC != 0
+    /* The first dynamic cell used by the block. It is lower than
+       dynamic_offset if the block's params were in dynamic space already */
+    uint16 base_dynamic_offset;
+#endif
 #endif
 
     /* Indicate the operand stack is in polymorphic state.
@@ -9358,6 +9363,9 @@ wasm_loader_push_frame_csp(WASMLoaderContext *ctx, uint8 label_type,
 #endif
 #if WASM_ENABLE_FAST_INTERP != 0
     ctx->frame_csp->dynamic_offset = ctx->dynamic_offset;
+#if WASM_ENABLE_GC != 0
+    ctx->frame_csp->base_dynamic_offset = ctx->dynamic_offset;
+#endif
     ctx->frame_csp->patch_list = NULL;
 #endif
     ctx->frame_csp++;
@@ -9833,6 +9841,31 @@ preserve_local_for_block(WASMLoaderContext *loader_ctx, uint8 opcode,
     return true;
 }
 
+/* Emit the opcode drop, called after the operand's offset was popped and before
+   dynamic_offset is decreased. There is nothing to do at runtime, except for a
+   ref in dynamic space: its ref flag must be cleared as the cell may be reused
+   by a non-ref value. A preserved local isn't in dynamic space: it may be on
+   the stack several times, and its cell is never reused by another type.
+   Don't check max_dynamic_offset here, it isn't final in the first traverse
+   and both traverses must emit the same code. */
+static void
+wasm_loader_emit_drop(WASMLoaderContext *loader_ctx, uint8 type)
+{
+#if WASM_ENABLE_GC != 0
+    int16 operand_offset = *loader_ctx->frame_offset;
+
+    if (wasm_is_type_reftype(type)
+        && operand_offset >= loader_ctx->start_dynamic_offset
+        && operand_offset < loader_ctx->dynamic_offset) {
+        emit_operand(loader_ctx, operand_offset);
+        return;
+    }
+#endif
+
+    (void)type;
+    skip_label();
+}
+
 static bool
 add_label_patch_to_list(BranchBlock *frame_csp, uint8 patch_type,
                         uint8 *p_code_compiled, char *error_buf,
@@ -9895,7 +9928,11 @@ wasm_loader_emit_br_info(WASMLoaderContext *ctx, BranchBlock *frame_csp,
      *  c) each arity value's cell num
      *  d) each arity value's src frame offset
      *  e) each arity values's dst dynamic offset
-     *  f) branch target address
+     *  f) ref info, only when GC is enabled: the offset and the number of the
+     *     dynamic cells whose ref flags are to be cleared since the branch
+     *     discards the operands in them, and whether the arity value is a ref
+     *     if arity is 1
+     *  g) branch target address
      *
      *  Note: b-e are omitted when arity is 0 so that
      *  interpreter can recover the br info quickly.
@@ -9910,6 +9947,11 @@ wasm_loader_emit_br_info(WASMLoaderContext *ctx, BranchBlock *frame_csp,
     int32 i;
     int16 *frame_offset = ctx->frame_offset;
     uint16 dynamic_offset;
+#if WASM_ENABLE_GC != 0
+    uint16 clear_offset = frame_csp->base_dynamic_offset;
+    int32 clear_cell_num = ctx->dynamic_offset - clear_offset;
+    bool is_ref;
+#endif
 
     /* Note: loop's arity is different from if and block. loop's arity is
      * its parameter count while if and block arity is result count.
@@ -9963,7 +10005,23 @@ wasm_loader_emit_br_info(WASMLoaderContext *ctx, BranchBlock *frame_csp,
         }
     }
 
+#if WASM_ENABLE_GC != 0
     /* Part f */
+    is_ref = arity == 1 && wasm_is_type_reftype(types[0]);
+    if (clear_cell_num < 0 /* unreachable code */
+        /* No operand is discarded, so there is no flag to clear. This is the
+           common case, let the interpreter handle it quickly */
+        || (!is_ref
+            && ctx->stack_cell_num
+                   == frame_csp->stack_cell_num
+                          + (arity ? wasm_get_cell_num(types, arity) : 0)))
+        clear_cell_num = 0;
+    emit_operand(ctx, clear_offset);
+    emit_operand(ctx, clear_cell_num);
+    emit_operand(ctx, is_ref);
+#endif
+
+    /* Part g */
     if (frame_csp->label_type == LABEL_TYPE_LOOP) {
         wasm_loader_emit_ptr(ctx, frame_csp->code_compiled);
     }
@@ -11582,6 +11640,9 @@ copy_params_to_dynamic_space(WASMLoaderContext *loader_ctx, char *error_buf,
      * loop block's params in wasm_loader_emit_br_info. */
     if (block->label_type == LABEL_TYPE_LOOP)
         block->start_dynamic_offset = loader_ctx->dynamic_offset;
+#if WASM_ENABLE_GC != 0
+    block->base_dynamic_offset = loader_ctx->dynamic_offset;
+#endif
 
     /* Part e) */
     /* Push to dynamic space. The push will emit the dst offset. */
@@ -13334,8 +13395,9 @@ re_scan:
                         loader_ctx->frame_ref--;
                         loader_ctx->stack_cell_num--;
 #if WASM_ENABLE_FAST_INTERP != 0
-                        skip_label();
                         loader_ctx->frame_offset--;
+                        wasm_loader_emit_drop(loader_ctx,
+                                              *loader_ctx->frame_ref);
                         if ((*(loader_ctx->frame_offset)
                              > loader_ctx->start_dynamic_offset)
                             && (*(loader_ctx->frame_offset)
@@ -13350,8 +13412,9 @@ re_scan:
                         *(p - 1) = WASM_OP_DROP_64;
 #endif
 #if WASM_ENABLE_FAST_INTERP != 0
-                        skip_label();
                         loader_ctx->frame_offset -= 2;
+                        wasm_loader_emit_drop(loader_ctx,
+                                              *loader_ctx->frame_ref);
                         if ((*(loader_ctx->frame_offset)
                              > loader_ctx->start_dynamic_offset)
                             && (*(loader_ctx->frame_offset)

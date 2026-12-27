@@ -1,7 +1,7 @@
 # Copyright (C) 2019 Intel Corporation.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-wamr_unit_test_suite_run_modes(gc MODES classic-interp)
+wamr_unit_test_suite_run_modes(gc MODES classic-interp fast-interp)
 if(NOT WAMR_UNIT_TEST_SUITE_ENABLED)
   return()
 endif()
@@ -33,6 +33,7 @@ wamr_unit_test_copy_wasm_files(gc_test
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/global1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/nested_array_elem_any.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/nested_struct_field_any.wasm
+    ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/stale_ref_flags.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/struct1.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/struct2.wasm
     ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/struct3.wasm
