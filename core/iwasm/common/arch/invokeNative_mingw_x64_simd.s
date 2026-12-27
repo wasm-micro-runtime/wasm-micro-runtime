@@ -5,6 +5,7 @@
 .align 2
 .globl invokeNative
 invokeNative:
+    endbr64
 
     # %rcx func_ptr
     # %rdx argv
