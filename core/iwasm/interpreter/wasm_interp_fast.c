@@ -968,9 +968,30 @@ fail:
 }
 
 #if WASM_ENABLE_GC != 0
+/* Clear the ref flags of the operands which a branch with several arity values
+   discards. The values and their flags were already copied to the cells which
+   start at dst_offsets[arity - 1], from the last value to the first one */
+static void
+clear_discarded_frame_refs(uint8 *frame_ref, uint32 arity, const uint8 *cells,
+                           const uint16 *dst_offsets, const uint16 *ref_info)
+{
+    uint32 begin = ref_info[0], end = begin + ref_info[1];
+    uint32 values_begin = dst_offsets[arity - 1];
+    uint32 values_end = dst_offsets[0] + cells[0];
+
+    if (begin < values_begin)
+        memset(frame_ref + begin, 0, values_begin - begin);
+    if (values_end < end)
+        memset(frame_ref + values_end, 0, end - values_end);
+}
+
+/* Size of part f of the br info, see wasm_loader_emit_br_info */
+#define BR_REF_INFO_SIZE (sizeof(uint16) * 3)
+
 #define RECOVER_BR_INFO()                                                  \
     do {                                                                   \
         uint32 arity;                                                      \
+        uint16 *ref_info;                                                  \
         /* read arity */                                                   \
         arity = read_uint32(frame_ip);                                     \
         if (arity) {                                                       \
@@ -989,54 +1010,48 @@ fail:
             /* dst offsets */                                              \
             dst_offsets = (uint16 *)frame_ip;                              \
             frame_ip += arity * sizeof(uint16);                            \
+            /* ref info */                                                 \
+            ref_info = (uint16 *)frame_ip;                                 \
             if (arity == 1) {                                              \
                 if (cells[0] == 1) {                                       \
                     frame_lp[dst_offsets[0]] = frame_lp[src_offsets[0]];   \
-                    /* Ignore constants because they are not reference */  \
-                    if (src_offsets[0] >= 0) {                             \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0]));       \
-                        SET_FRAME_REF(dst_offsets[0]);                     \
-                    }                                                      \
                 }                                                          \
                 else if (cells[0] == 2) {                                  \
                     int64 tmp_i64 =                                        \
                         GET_I64_FROM_ADDR(frame_lp + src_offsets[0]);      \
                     PUT_I64_TO_ADDR(frame_lp + dst_offsets[0], tmp_i64);   \
-                    /* Ignore constants because they are not reference */  \
-                    if (src_offsets[0] >= 0) {                             \
-                        CLEAR_FRAME_REF((unsigned)src_offsets[0]);         \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 1));   \
-                        SET_FRAME_REF((unsigned)dst_offsets[0]);           \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 1));     \
-                    }                                                      \
                 }                                                          \
                 else if (cells[0] == 4) {                                  \
                     V128 tmp_v128 =                                        \
                         GET_V128_FROM_ADDR(frame_lp + src_offsets[0]);     \
                     PUT_V128_TO_ADDR(frame_lp + dst_offsets[0], tmp_v128); \
-                    /* Ignore constants because they are not reference */  \
-                    if (src_offsets[0] >= 0) {                             \
-                        CLEAR_FRAME_REF((unsigned)src_offsets[0]);         \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 1));   \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 2));   \
-                        CLEAR_FRAME_REF((unsigned)(src_offsets[0] + 3));   \
-                        SET_FRAME_REF((unsigned)dst_offsets[0]);           \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 1));     \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 2));     \
-                        SET_FRAME_REF((unsigned)(dst_offsets[0] + 3));     \
-                    }                                                      \
                 }                                                          \
+                if (ref_info[1])                                           \
+                    memset(FRAME_REF(ref_info[0]), 0, ref_info[1]);        \
+                if (ref_info[2])                                           \
+                    SET_FRAME_REF(dst_offsets[0]);                         \
             }                                                              \
             else {                                                         \
                 if (!copy_stack_values(module, frame_lp, arity, frame_ref, \
                                        total_cell, cells, src_offsets,     \
                                        dst_offsets))                       \
                     goto got_exception;                                    \
+                if (ref_info[1])                                           \
+                    clear_discarded_frame_refs(frame_ref, arity, cells,    \
+                                               dst_offsets, ref_info);     \
             }                                                              \
         }                                                                  \
+        else {                                                             \
+            ref_info = (uint16 *)frame_ip;                                 \
+            if (ref_info[1])                                               \
+                memset(FRAME_REF(ref_info[0]), 0, ref_info[1]);            \
+        }                                                                  \
+        frame_ip += BR_REF_INFO_SIZE;                                      \
         frame_ip = (uint8 *)LOAD_PTR(frame_ip);                            \
     } while (0)
 #else
+#define BR_REF_INFO_SIZE 0
+
 #define RECOVER_BR_INFO()                                                   \
     do {                                                                    \
         uint32 arity;                                                       \
@@ -1093,6 +1108,8 @@ fail:
             /* skip cells, src offsets and dst offsets */                     \
             frame_ip += (CELL_SIZE + sizeof(int16) + sizeof(uint16)) * arity; \
         }                                                                     \
+        /* skip ref info */                                                   \
+        frame_ip += BR_REF_INFO_SIZE;                                         \
         /* skip target address */                                             \
         frame_ip += sizeof(uint8 *);                                          \
     } while (0)
@@ -1689,6 +1706,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     br_item_size +=
                         (CELL_SIZE + sizeof(int16) + sizeof(uint16)) * arity;
                 }
+                /* ref info */
+                br_item_size += BR_REF_INFO_SIZE;
                 /* target address */
                 br_item_size += sizeof(uint8 *);
 
@@ -1912,6 +1931,15 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
 
 #if WASM_ENABLE_GC != 0
+            /* Only emitted for a ref in the dynamic space, whose flag must be
+               cleared since the cell may be reused by a non-ref value */
+            HANDLE_OP(WASM_OP_DROP)
+            {
+                opnd_off = GET_OFFSET();
+                CLEAR_FRAME_REF(opnd_off);
+                HANDLE_OP_END();
+            }
+
             HANDLE_OP(WASM_OP_SELECT_T)
             {
                 cond = frame_lp[GET_OFFSET()];
@@ -7526,7 +7554,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
         HANDLE_OP(WASM_OP_F64_LOAD)
         HANDLE_OP(EXT_OP_GET_LOCAL_FAST)
         HANDLE_OP(WASM_OP_GET_LOCAL)
+#if WASM_ENABLE_GC == 0
         HANDLE_OP(WASM_OP_DROP)
+#endif
         HANDLE_OP(WASM_OP_DROP_64)
         HANDLE_OP(WASM_OP_BLOCK)
         HANDLE_OP(WASM_OP_LOOP)

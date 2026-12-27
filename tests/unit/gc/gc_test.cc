@@ -131,3 +131,38 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
 }
+
+TEST_F(WasmGCTest, Test_ref_flags_of_discarded_operands_are_cleared)
+{
+    const char *func_names[] = {
+        "drop",
+        "br_if",
+        "br_if_block_param",
+        "br_if_loop",
+        "br_result_over_ref",
+        "br_i64_result",
+        "live_results",
+        "live_after_drop",
+    };
+
+    ASSERT_TRUE(load_wasm_file("stale_ref_flags.wasm")) << error_buf;
+    module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                           sizeof(error_buf));
+    ASSERT_NE(module_inst, nullptr) << error_buf;
+    exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(exec_env, nullptr);
+
+    for (const char *func_name : func_names) {
+        uint32 argv[1] = { 16 };
+
+        func_inst = wasm_runtime_lookup_function(module_inst, func_name);
+        ASSERT_NE(func_inst, nullptr) << func_name;
+        EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 1, argv))
+            << func_name << ": " << wasm_runtime_get_exception(module_inst);
+        EXPECT_EQ(argv[0], 48u) << func_name;
+        wasm_runtime_clear_exception(module_inst);
+    }
+
+    wasm_runtime_destroy_exec_env(exec_env);
+    wasm_runtime_deinstantiate(module_inst);
+}
