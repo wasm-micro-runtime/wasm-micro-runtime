@@ -13925,6 +13925,12 @@ re_scan:
             {
                 uint8 type;
                 WASMRefType ref_type;
+#if WASM_ENABLE_FAST_INTERP != 0
+                uint32 available_stack_cell =
+                    loader_ctx->stack_cell_num
+                    - (loader_ctx->frame_csp - 1)->stack_cell_num;
+                int16 dynamic_offset_org = loader_ctx->dynamic_offset;
+#endif
 
                 /* POP (ref null ht) and get the converted (ref ht) */
                 if (!wasm_loader_pop_nullable_ht(loader_ctx, &type, &ref_type,
@@ -13940,6 +13946,13 @@ re_scan:
                     }
 #if WASM_ENABLE_FAST_INTERP != 0
                     disable_emit = true;
+                    /* The ref isn't moved when the branch isn't taken: PUSH
+                       back the slot it was popped from and keep it reserved */
+                    if (available_stack_cell
+                        > 0) { /* stack isn't in polymorphic state */
+                        operand_offset = *loader_ctx->frame_offset;
+                        loader_ctx->dynamic_offset = dynamic_offset_org;
+                    }
 #endif
                 }
 
@@ -13959,6 +13972,9 @@ re_scan:
                 uint32 available_stack_cell =
                     loader_ctx->stack_cell_num
                     - (loader_ctx->frame_csp - 1)->stack_cell_num;
+#if WASM_ENABLE_FAST_INTERP != 0
+                int16 dynamic_offset_org = loader_ctx->dynamic_offset;
+#endif
 
                 /* POP (ref null ht) and get the converted (ref ht) */
                 if (!wasm_loader_pop_nullable_ht(loader_ctx, &type, &ref_type,
@@ -13974,6 +13990,12 @@ re_scan:
                    then POP it */
                 if (available_stack_cell
                     > 0) { /* stack isn't in polymorphic state */
+#if WASM_ENABLE_FAST_INTERP != 0
+                    /* PUSH back the slot the ref was popped from, the branch
+                       copies the ref from there */
+                    operand_offset = *loader_ctx->frame_offset;
+                    loader_ctx->dynamic_offset = dynamic_offset_org;
+#endif
                     if (type != VALUE_TYPE_ANY) {
                         bh_memcpy_s(&wasm_ref_type, sizeof(WASMRefType),
                                     &ref_type, sizeof(WASMRefType));
