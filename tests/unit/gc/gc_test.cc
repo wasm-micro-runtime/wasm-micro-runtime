@@ -131,3 +131,42 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
 }
+
+TEST_F(WasmGCTest, Test_br_on_null_and_br_on_non_null_keep_ref)
+{
+    const struct {
+        const char *func_name;
+        uint32 expected;
+    } cases[] = {
+        { "non_null_taken", 7 },
+        { "non_null_taken_two_results", 307 },
+        { "non_null_not_taken", 1234 },
+        { "null_not_taken", 507 },
+        { "null_not_taken_push_operand", 742 },
+        { "null_not_taken_set_local", 7 },
+        { "null_taken", 500 },
+    };
+
+    ASSERT_TRUE(load_wasm_file("br_on_null.wasm")) << error_buf;
+    module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                           sizeof(error_buf));
+    ASSERT_NE(module_inst, nullptr) << error_buf;
+    exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(exec_env, nullptr);
+
+    for (const auto &test_case : cases) {
+        uint32 argv[1] = { 0 };
+
+        func_inst =
+            wasm_runtime_lookup_function(module_inst, test_case.func_name);
+        ASSERT_NE(func_inst, nullptr) << test_case.func_name;
+        EXPECT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, argv))
+            << test_case.func_name << ": "
+            << wasm_runtime_get_exception(module_inst);
+        EXPECT_EQ(argv[0], test_case.expected) << test_case.func_name;
+        wasm_runtime_clear_exception(module_inst);
+    }
+
+    wasm_runtime_destroy_exec_env(exec_env);
+    wasm_runtime_deinstantiate(module_inst);
+}
