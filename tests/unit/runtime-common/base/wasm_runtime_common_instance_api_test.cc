@@ -155,8 +155,9 @@ class wasm_runtime_common_instance_api_suite : public testing::Test
     {
         g_host_call = HostCallRecord();
         ASSERT_TRUE(wasm_runtime_register_natives("env", host_symbols, 1));
-        ASSERT_TRUE(
-            wasm_runtime_register_natives_raw("env", host_raw_symbols, 2));
+        ASSERT_TRUE(wasm_runtime_register_natives_raw(
+            "env", host_raw_symbols,
+            sizeof(host_raw_symbols) / sizeof(host_raw_symbols[0])));
     }
 
     void TearDown() override
