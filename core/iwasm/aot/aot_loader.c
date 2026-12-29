@@ -3543,9 +3543,10 @@ fail:
 
 static bool
 load_relocation_section(const uint8 *buf, const uint8 *buf_end,
-                        AOTModule *module, bool is_load_from_file_buf,
-                        char *error_buf, uint32 error_buf_size)
+                        AOTModule *module, char *error_buf,
+                        uint32 error_buf_size)
 {
+    const bool is_load_from_file_buf = true;
     AOTRelocationGroup *groups = NULL, *group;
     uint32 symbol_count = 0;
     uint32 group_count = 0, i, j, got_item_count = 0;
@@ -4053,8 +4054,7 @@ load_from_sections(AOTModule *module, AOTSection *sections,
                     return false;
                 break;
             case AOT_SECTION_TYPE_RELOCATION:
-                if (!load_relocation_section(buf, buf_end, module,
-                                             is_load_from_file_buf, error_buf,
+                if (!load_relocation_section(buf, buf_end, module, error_buf,
                                              error_buf_size))
                     return false;
                 break;
