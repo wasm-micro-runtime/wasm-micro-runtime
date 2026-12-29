@@ -4074,6 +4074,20 @@ wasm_runtime_init_wasi(WASMModuleInstanceCommon *module_inst,
             goto fail;
         }
 
+        /* Reject the mask before the cast to uint8 below truncates it:
+         * a value above the address family's maximum (32 for IPv4, 128
+         * for IPv6) used to wrap instead of failing, silently widening
+         * the allowlist, e.g. 192.168.0.0/256 became /0. */
+        if (mask_val > (strchr(address, ':') ? 128 : 32)) {
+            (void)snprintf(
+                error_buf, error_buf_size,
+                "Invalid address pool entry: mask %ld is out of range, "
+                "must be 0-32 for IPv4 or 0-128 for IPv6",
+                mask_val);
+            wasm_runtime_free(cp);
+            goto fail;
+        }
+
         ret = addr_pool_insert(apool, address, (uint8)mask_val);
         wasm_runtime_free(cp);
         if (!ret) {
