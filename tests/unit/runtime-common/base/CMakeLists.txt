@@ -58,6 +58,14 @@ wamr_unit_test_compile_wat_to_wasm(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/api.wasm
 )
 
+if(WAMR_BUILD_REF_TYPES EQUAL 1 AND WAMR_BUILD_GC EQUAL 0)
+  wamr_unit_test_compile_wat_to_wasm(
+    TARGET runtime_common_test
+    SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/raw_externref.wat
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raw_externref.wasm
+  )
+endif()
+
 if(WAMR_BUILD_AOT)
   wamr_unit_test_compile_wasm_to_aot(
     TARGET runtime_common_test
@@ -84,6 +92,14 @@ if(WAMR_BUILD_AOT)
     INPUT ${CMAKE_CURRENT_BINARY_DIR}/api.wasm
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/api.aot
   )
+
+  if(WAMR_BUILD_REF_TYPES EQUAL 1 AND WAMR_BUILD_GC EQUAL 0)
+    wamr_unit_test_compile_wasm_to_aot(
+      TARGET runtime_common_test
+      INPUT ${CMAKE_CURRENT_BINARY_DIR}/raw_externref.wasm
+      OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raw_externref.aot
+    )
+  endif()
 endif()
 
 gtest_discover_tests(runtime_common_test)
