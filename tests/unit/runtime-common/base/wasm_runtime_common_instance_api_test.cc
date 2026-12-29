@@ -69,9 +69,27 @@ host_raw_ptr_native(wasm_exec_env_t exec_env, uint64_t *args)
     args[0] = *(uint32_t *)(uintptr_t)args[0] + 1;
 }
 
+#if WASM_ENABLE_REF_TYPES != 0 && WASM_ENABLE_GC == 0
+void *g_expected_raw_externref;
+
+void
+host_raw_externref_native(wasm_exec_env_t exec_env, uint64_t *args)
+{
+    args[0] =
+        reinterpret_cast<void *>(static_cast<uintptr_t>(args[0]))
+                == g_expected_raw_externref
+            ? 1
+            : 0;
+}
+#endif
+
 NativeSymbol host_raw_symbols[] = {
     { "host_raw", (void *)host_raw_add_native, "(ii)i", nullptr },
-    { "host_raw_ptr", (void *)host_raw_ptr_native, "(*)i", nullptr }
+    { "host_raw_ptr", (void *)host_raw_ptr_native, "(*)i", nullptr },
+#if WASM_ENABLE_REF_TYPES != 0 && WASM_ENABLE_GC == 0
+    { "host_raw_externref", (void *)host_raw_externref_native, "(r)i",
+      nullptr }
+#endif
 };
 
 NativeSymbol host_symbols[] = { { "host_add", (void *)host_add_native, "(ii)i",
@@ -137,14 +155,18 @@ class wasm_runtime_common_instance_api_suite : public testing::Test
     {
         g_host_call = HostCallRecord();
         ASSERT_TRUE(wasm_runtime_register_natives("env", host_symbols, 1));
-        ASSERT_TRUE(
-            wasm_runtime_register_natives_raw("env", host_raw_symbols, 2));
+        ASSERT_TRUE(wasm_runtime_register_natives_raw(
+            "env", host_raw_symbols,
+            sizeof(host_raw_symbols) / sizeof(host_raw_symbols[0])));
     }
 
     void TearDown() override
     {
         wasm_runtime_unregister_natives("env", host_raw_symbols);
         wasm_runtime_unregister_natives("env", host_symbols);
+#if WASM_ENABLE_REF_TYPES != 0 && WASM_ENABLE_GC == 0
+        g_expected_raw_externref = nullptr;
+#endif
     }
 
     WAMRRuntimeRAII<512 * 1024> runtime;
@@ -229,6 +251,41 @@ TEST_F(wasm_runtime_common_instance_api_suite, raw_native_call)
         wasm_runtime_clear_exception(app.inst());
     }
 }
+
+#if WASM_ENABLE_REF_TYPES != 0 && WASM_ENABLE_GC == 0
+TEST_F(wasm_runtime_common_instance_api_suite, raw_native_externref_argument)
+{
+    std::vector<std::string> files = {
+        get_test_binary_dir() + "/raw_externref.wasm"
+    };
+#if WASM_ENABLE_AOT != 0
+    files.push_back(get_test_binary_dir() + "/raw_externref.aot");
+#endif
+
+    for (const std::string &path : files) {
+        SCOPED_TRACE(path);
+        ApiInstance app(path);
+        ASSERT_TRUE(app.ok()) << app.error();
+
+        int host_object = 42;
+        g_expected_raw_externref = &host_object;
+
+        union {
+            uintptr_t value;
+            uint32_t cells[sizeof(uintptr_t) / sizeof(uint32_t)];
+        } argv = {};
+        argv.value = reinterpret_cast<uintptr_t>(&host_object);
+
+        ASSERT_TRUE(wasm_runtime_call_wasm(
+            app.exec_env(), app.func("call_raw_externref"),
+            sizeof(argv.cells) / sizeof(argv.cells[0]), argv.cells))
+            << wasm_runtime_get_exception(app.inst());
+        EXPECT_EQ(1u, argv.cells[0]);
+
+        g_expected_raw_externref = nullptr;
+    }
+}
+#endif
 
 TEST_F(wasm_runtime_common_instance_api_suite, export_global_inst)
 {

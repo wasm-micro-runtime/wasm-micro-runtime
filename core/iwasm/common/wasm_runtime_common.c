@@ -5121,7 +5121,7 @@ wasm_runtime_invoke_native_raw(WASMExecEnv *exec_env, void *func_ptr,
                 if (!wasm_externref_ref2obj(externref_idx, &externref_obj))
                     goto fail;
 
-                bh_memcpy_s(argv_dst, sizeof(uintptr_t), argv_src,
+                bh_memcpy_s(argv_dst, sizeof(uintptr_t), &externref_obj,
                             sizeof(uintptr_t));
                 break;
             }
