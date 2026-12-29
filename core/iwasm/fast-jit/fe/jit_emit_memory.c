@@ -925,6 +925,16 @@ jit_compile_op_atomic_rmw(JitCompContext *cc, uint8 atomic_op, uint8 op_type,
     else
         result = jit_cc_new_reg_I64(cc);
 
+    /* Avoid mutating a local's backing register in-place during ADD/SUB/XCHG */
+    if (!is_logical_op) {
+        JitReg src_copy = op_type == VALUE_TYPE_I32 ? jit_cc_new_reg_I32(cc)
+                                                  : jit_cc_new_reg_I64(cc);
+        if (!src_copy)
+            goto fail;
+        GEN_INSN(MOV, src_copy, value);
+        value = src_copy;
+    }
+
     switch (atomic_op) {
         case AtomicRMWBinOpAdd:
         {
