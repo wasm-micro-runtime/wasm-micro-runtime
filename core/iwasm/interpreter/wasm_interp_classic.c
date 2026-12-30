@@ -2915,7 +2915,10 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
                         if (opcode == WASM_OP_ARRAY_NEW) {
                             if (wasm_is_type_reftype(array_type->elem_type)) {
-                                array_elem.gc_obj = POP_REF();
+                                /* Pop it after the allocation, so that
+                                   a GC finds it in the frame */
+                                array_elem.gc_obj =
+                                    GET_REF_FROM_ADDR(frame_sp - REF_CELL_NUM);
                             }
                             else if (array_type->elem_type == VALUE_TYPE_I32
                                      || array_type->elem_type == VALUE_TYPE_F32
@@ -2936,6 +2939,11 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             wasm_set_exception(module,
                                                "create array object failed");
                             goto got_exception;
+                        }
+
+                        if (opcode == WASM_OP_ARRAY_NEW
+                            && wasm_is_type_reftype(array_type->elem_type)) {
+                            (void)POP_REF();
                         }
 
                         if (opcode == WASM_OP_ARRAY_NEW_FIXED) {
@@ -3389,10 +3397,11 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     }
                     case WASM_OP_EXTERN_CONVERT_ANY:
                     {
-                        gc_obj = POP_REF();
-                        if (gc_obj == NULL_REF)
-                            PUSH_REF(NULL_REF);
-                        else {
+                        /* Pop it after the allocation, so that a GC finds it in
+                           the frame. A null reference is left as it is */
+                        gc_obj = GET_REF_FROM_ADDR(frame_sp - REF_CELL_NUM);
+                        if (gc_obj != NULL_REF) {
+                            SYNC_ALL_TO_FRAME();
                             if (!(externref_obj =
                                       wasm_internal_obj_to_externref_obj(
                                           exec_env, gc_obj))) {
@@ -3400,6 +3409,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                     module, "create externref object failed");
                                 goto got_exception;
                             }
+                            (void)POP_REF();
                             PUSH_REF(externref_obj);
                         }
                         HANDLE_OP_END();
