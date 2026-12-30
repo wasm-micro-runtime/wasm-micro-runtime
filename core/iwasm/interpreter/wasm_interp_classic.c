@@ -626,7 +626,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
     do {                                                                   \
         /* unwind to function frame  */                                    \
         frame_csp -= N;                                                    \
-        /* drop handlers and values pushd in try block */                  \
+        /* drop the values pushed in the block */                          \
         frame_sp = (frame_csp - 1)->frame_sp;                              \
         (frame_csp - 1)->label_type = T ? T : (frame_csp - 1)->label_type; \
     } while (0)
@@ -1161,6 +1161,59 @@ frame_ref_copy(uint8 *frame_ref_dest, uint8 *frame_ref_src, unsigned num)
 #define frame_ref_copy(frame_ref_dst, frame_ref_src, num) (void)0
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING != 0
+/**
+ * Find the next CATCH, CATCH_ALL, DELEGATE or END that belongs to a try block.
+ *
+ * @param p_cursor where to search from: the begin of the try block or the
+ *        cursor of the previous handler. It is moved behind the found opcode
+ *        and its immediate.
+ *
+ * @return the address of the opcode, NULL if it wasn't found
+ */
+static uint8 *
+find_next_handler(WASMExecEnv *exec_env, uint8 **p_cursor)
+{
+    uint8 *else_addr, *handler, *cursor;
+
+    if (!wasm_loader_find_block_addr(
+            exec_env, (BlockAddr *)exec_env->block_addr_cache, *p_cursor,
+            (uint8 *)-1, LABEL_TYPE_TRY, &else_addr, &handler))
+        return NULL;
+
+    cursor = handler + 1;
+    switch (*handler) {
+        case WASM_OP_CATCH:
+        case WASM_OP_DELEGATE:
+            skip_leb(cursor); /* tag index or depth */
+            break;
+        case WASM_OP_CATCH_ALL:
+        case WASM_OP_END:
+            break;
+        default: /* a breakpoint of the debugger */
+            return NULL;
+    }
+    *p_cursor = cursor;
+    return handler;
+}
+
+/* The number of cells that the values of an exception take */
+static uint32
+get_exception_cell_num(WASMModuleInstance *module, uint32 tag_index)
+{
+    WASMTagInstance *tag;
+
+    /* a submodule threw an exception that isn't imported here, its values
+     * aren't known */
+    if (IS_INVALID_TAGINDEX(tag_index))
+        return 0;
+
+    tag = module->e->tags + tag_index;
+    return tag->is_import_tag ? tag->u.tag_import->tag_type->param_cell_num
+                              : tag->u.tag->tag_type->param_cell_num;
+}
+#endif /* end of WASM_ENABLE_EXCE_HANDLING != 0 */
+
 static inline WASMInterpFrame *
 ALLOC_FRAME(WASMExecEnv *exec_env, uint32 size, WASMInterpFrame *prev_frame)
 {
@@ -1693,8 +1746,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #if WASM_ENABLE_EXCE_HANDLING != 0
             HANDLE_OP(WASM_OP_RETHROW)
             {
-                int32_t relative_depth;
-                read_leb_int32(frame_ip, frame_ip_end, relative_depth);
+                uint32 relative_depth;
+                read_leb_uint32(frame_ip, frame_ip_end, relative_depth);
 
                 /* No frame found with exception handler; validation should
                  * catch it */
@@ -1709,36 +1762,20 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 /* tgtframe points to the frame containing a thrown
                  * exception */
 
-                uint32 *tgtframe_sp = tgtframe->frame_sp;
+                /* the caught exception lies below the operands of the block:
+                 * the tag index, followed by the values */
+                uint32 *caught = tgtframe->frame_sp;
+                exception_tag_index = caught[0];
 
-                /* frame sp of tgtframe points to caught exception */
-                exception_tag_index = *((uint32 *)tgtframe_sp);
-                tgtframe_sp++;
-
-                uint32 cell_num_to_copy = 0;
-
-                if (IS_INVALID_TAGINDEX(exception_tag_index)) {
-                    /*
-                     * Cross-module exception with unknown tag.
-                     * No parameters to copy - just re-throw with
-                     * the invalid tag index so find_a_catch_handler
-                     * routes it to CATCH_ALL.
-                     */
-                    cell_num_to_copy = 0;
-                }
-                else {
-                    /* get tag type */
-                    uint8 tag_type_index =
-                        module->module->tags[exception_tag_index]->type;
-                    cell_num_to_copy =
-                        wasm_types[tag_type_index]->param_cell_num;
-                }
+                uint32 cell_num_to_copy =
+                    get_exception_cell_num(module, exception_tag_index);
 
                 /* move exception parameters (if there are any) onto top
                  * of stack */
                 if (cell_num_to_copy > 0) {
-                    word_copy(frame_sp, tgtframe_sp - cell_num_to_copy,
-                              cell_num_to_copy);
+                    word_copy(frame_sp, caught + 1, cell_num_to_copy);
+                    frame_ref_copy(FRAME_REF(frame_sp), FRAME_REF(caught + 1),
+                                   cell_num_to_copy);
                 }
 
                 frame_sp += cell_num_to_copy;
@@ -1752,31 +1789,11 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             /* landing pad for the rethrow ? */
             find_a_catch_handler:
             {
-                WASMFuncType *tag_type = NULL;
-                uint32 cell_num_to_copy = 0;
-                if (IS_INVALID_TAGINDEX(exception_tag_index)) {
-                    /*
-                     * invalid exception index,
-                     * generated if a submodule throws an exception
-                     * that has not been imported here
-                     *
-                     * This should result in a branch to the CATCH_ALL block,
-                     * if there is one
-                     */
-                    tag_type = NULL;
-                    cell_num_to_copy = 0;
-                }
-                else {
-                    if (module->e->tags[exception_tag_index].is_import_tag) {
-                        tag_type = module->e->tags[exception_tag_index]
-                                       .u.tag_import->tag_type;
-                    }
-                    else {
-                        tag_type = module->e->tags[exception_tag_index]
-                                       .u.tag->tag_type;
-                    }
-                    cell_num_to_copy = tag_type->param_cell_num;
-                }
+                uint32 cell_num_to_copy =
+                    get_exception_cell_num(module, exception_tag_index);
+                /* the opcodes behind the catch or catch_all that matches */
+                uint8 *handler_addr = NULL;
+                uint8 handler_label_type = LABEL_TYPE_CATCH;
 
                 /* browse through frame stack */
                 uint32 relative_depth = 0;
@@ -1802,131 +1819,73 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             break;
                         case LABEL_TYPE_TRY:
                         {
-                            uint32 handler_number = 0;
-                            uint8 **handlers = (uint8 **)tgtframe->frame_sp;
-                            uint8 *handler = NULL;
-                            while ((handler = handlers[handler_number]) != 0) {
-                                uint8 handler_opcode = *handler;
-                                uint8 *target_addr =
-                                    handler
-                                    + 1; /* first instruction or leb-immediate
-                                            behind the handler opcode */
-                                switch (handler_opcode) {
-                                    case WASM_OP_CATCH:
-                                    {
-                                        int32 lookup_index = 0;
-                                        /* read the tag_index and advance
-                                         * target_addr to the first instruction
-                                         * in the block */
-                                        read_leb_int32(target_addr, 0,
-                                                       lookup_index);
+                            uint8 *cursor = tgtframe->begin_addr;
+                            uint8 *handler;
 
-                                        if (exception_tag_index
-                                            == lookup_index) {
-                                            /* set ip */
-                                            frame_ip = target_addr;
-                                            /* save frame_sp (points to
-                                             * exception values) */
-                                            uint32 *frame_sp_old = frame_sp;
-
-                                            UNWIND_CSP(relative_depth,
-                                                       LABEL_TYPE_CATCH);
-
-                                            /* push exception_tag_index and
-                                             * exception values for rethrow */
-                                            PUSH_I32(exception_tag_index);
-                                            if (cell_num_to_copy > 0) {
-                                                word_copy(
-                                                    frame_sp,
-                                                    frame_sp_old
-                                                        - cell_num_to_copy,
-                                                    cell_num_to_copy);
-                                                frame_sp += cell_num_to_copy;
-                                                /* push exception values for
-                                                 * catch
-                                                 */
-                                                word_copy(
-                                                    frame_sp,
-                                                    frame_sp_old
-                                                        - cell_num_to_copy,
-                                                    cell_num_to_copy);
-                                                frame_sp += cell_num_to_copy;
-                                            }
-
-                                            /* advance to handler */
-                                            HANDLE_OP_END();
-                                        }
-                                        break;
-                                    }
-                                    case WASM_OP_DELEGATE:
-                                    {
-                                        int32 lookup_depth = 0;
-                                        /* read the depth */
-                                        read_leb_int32(target_addr, 0,
-                                                       lookup_depth);
-
-                                        /* save frame_sp (points to exception
-                                         * values) */
-                                        uint32 *frame_sp_old = frame_sp;
-
-                                        UNWIND_CSP(relative_depth,
-                                                   LABEL_TYPE_CATCH);
-
-                                        /* leave the block (the delegate is
-                                         * technically not inside the frame) */
-                                        frame_csp--;
-
-                                        /* unwind to delegated frame */
-                                        frame_csp -= lookup_depth;
-
-                                        /* push exception values for catch */
-                                        if (cell_num_to_copy > 0) {
-                                            word_copy(frame_sp,
-                                                      frame_sp_old
-                                                          - cell_num_to_copy,
-                                                      cell_num_to_copy);
-                                            frame_sp += cell_num_to_copy;
-                                        }
-
-                                        /* tag_index is already stored in
-                                         * exception_tag_index */
-                                        goto find_a_catch_handler;
-                                    }
-                                    case WASM_OP_CATCH_ALL:
-                                    {
-                                        /* no immediate */
-                                        /* save frame_sp (points to exception
-                                         * values) */
-                                        uint32 *frame_sp_old = frame_sp;
-                                        /* set ip */
-                                        frame_ip = target_addr;
-
-                                        UNWIND_CSP(relative_depth,
-                                                   LABEL_TYPE_CATCH_ALL);
-
-                                        /* push exception_tag_index and
-                                         * exception values for rethrow */
-                                        PUSH_I32(exception_tag_index);
-                                        if (cell_num_to_copy > 0) {
-                                            word_copy(frame_sp,
-                                                      frame_sp_old
-                                                          - cell_num_to_copy,
-                                                      cell_num_to_copy);
-                                            frame_sp += cell_num_to_copy;
-                                        }
-                                        /* catch_all has no exception values */
-
-                                        /* advance to handler */
-                                        HANDLE_OP_END();
-                                    }
-                                    default:
-                                        wasm_set_exception(
-                                            module, "WASM_OP_THROW found "
-                                                    "unexpected handler type");
-                                        goto got_exception;
+                            do {
+                                handler = find_next_handler(exec_env, &cursor);
+                                if (!handler) {
+                                    wasm_set_exception(
+                                        module, "find block address failed");
+                                    goto got_exception;
                                 }
-                                handler_number++;
-                            }
+
+                                if (*handler == WASM_OP_CATCH) {
+                                    int32 lookup_index = 0;
+                                    uint8 *immediate = handler + 1;
+                                    read_leb_int32(immediate, 0, lookup_index);
+
+                                    if (exception_tag_index == lookup_index) {
+                                        handler_addr = cursor;
+                                        handler_label_type = LABEL_TYPE_CATCH;
+                                        goto exception_handler_found;
+                                    }
+                                }
+                                else if (*handler == WASM_OP_CATCH_ALL) {
+                                    handler_addr = cursor;
+                                    handler_label_type = LABEL_TYPE_CATCH_ALL;
+                                    goto exception_handler_found;
+                                }
+                                else if (*handler == WASM_OP_DELEGATE) {
+                                    uint32 lookup_depth = 0;
+                                    uint8 *immediate = handler + 1;
+                                    read_leb_uint32(immediate, 0, lookup_depth);
+
+                                    /* save frame_sp (points to exception
+                                     * values) */
+                                    uint32 *frame_sp_old = frame_sp;
+
+                                    UNWIND_CSP(relative_depth,
+                                               LABEL_TYPE_CATCH);
+
+                                    /* leave the block (the delegate is
+                                     * technically not inside the frame) */
+                                    frame_csp--;
+
+                                    /* unwind to delegated frame */
+                                    frame_csp -= lookup_depth;
+
+                                    /* push exception values for catch */
+                                    if (cell_num_to_copy > 0) {
+                                        word_copy(frame_sp,
+                                                  frame_sp_old
+                                                      - cell_num_to_copy,
+                                                  cell_num_to_copy);
+                                        frame_ref_copy(
+                                            FRAME_REF(frame_sp),
+                                            FRAME_REF(frame_sp_old
+                                                      - cell_num_to_copy),
+                                            cell_num_to_copy);
+                                        frame_sp += cell_num_to_copy;
+                                    }
+                                    CLEAR_FRAME_REF(frame_sp,
+                                                    frame_sp_old - frame_sp);
+
+                                    /* tag_index is already stored in
+                                     * exception_tag_index */
+                                    goto find_a_catch_handler;
+                                }
+                            } while (*handler != WASM_OP_END);
                             /* exception not caught in this frame */
                             break;
                         }
@@ -1936,18 +1895,42 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             uint32 *frame_sp_old = frame_sp;
 
                             UNWIND_CSP(relative_depth, LABEL_TYPE_FUNCTION);
-                            /* push exception values for catch
-                             * The values are copied to the CALLER FRAME
-                             * (prev_frame->sp) same behavior ad WASM_OP_RETURN
+
+                            /*
+                             * Pass the exception to the CALLER FRAME
+                             * (prev_frame->sp), same behavior as
+                             * WASM_OP_RETURN. A caller without function is the
+                             * glue frame of a native caller, which has no room
+                             * for it and doesn't use it.
                              */
-                            if (cell_num_to_copy > 0) {
-                                word_copy(prev_frame->sp,
-                                          frame_sp_old - cell_num_to_copy,
-                                          cell_num_to_copy);
-                                prev_frame->sp += cell_num_to_copy;
+                            if (prev_frame->function) {
+                                /* The caller has room for each tag that its
+                                 * module knows. If this one doesn't fit then
+                                 * it comes from a submodule and the caller
+                                 * can only catch it with catch_all. */
+                                if (cell_num_to_copy
+                                    >= (uint32)(prev_frame->sp_boundary
+                                                - prev_frame->sp)) {
+                                    cell_num_to_copy = 0;
+                                    SET_INVALID_TAGINDEX(exception_tag_index);
+                                }
+                                if (cell_num_to_copy > 0) {
+                                    word_copy(prev_frame->sp,
+                                              frame_sp_old - cell_num_to_copy,
+                                              cell_num_to_copy);
+                                    frame_ref_copy(
+                                        COMPUTE_FRAME_REF(
+                                            (uint8 *)prev_frame->csp_boundary,
+                                            prev_frame->lp, prev_frame->sp),
+                                        FRAME_REF(frame_sp_old
+                                                  - cell_num_to_copy),
+                                        cell_num_to_copy);
+                                    prev_frame->sp += cell_num_to_copy;
+                                }
+                                *((int32 *)(prev_frame->sp)) =
+                                    exception_tag_index;
+                                prev_frame->sp++;
                             }
-                            *((int32 *)(prev_frame->sp)) = exception_tag_index;
-                            prev_frame->sp++;
 
                             /* mark frame as raised exception */
                             wasm_set_exception(module,
@@ -1967,13 +1950,49 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     relative_depth++;
 
                 } while (1);
+
+            exception_handler_found:
+            {
+                uint32 *frame_sp_old = frame_sp;
+
+                frame_ip = handler_addr;
+                UNWIND_CSP(relative_depth, handler_label_type);
+
+                /*
+                 * Keep the tag index and the values for rethrow until the
+                 * block is left. The values may already lie at the begin of
+                 * the block, so move them before the tag index is written.
+                 */
+                if (cell_num_to_copy > 0) {
+                    bh_memmove_s(frame_sp + 1, cell_num_to_copy * 4,
+                                 frame_sp_old - cell_num_to_copy,
+                                 cell_num_to_copy * 4);
+#if WASM_ENABLE_GC != 0
+                    bh_memmove_s(FRAME_REF(frame_sp + 1), cell_num_to_copy,
+                                 FRAME_REF(frame_sp_old - cell_num_to_copy),
+                                 cell_num_to_copy);
+#endif
+                }
+                CLEAR_FRAME_REF(frame_sp, 1);
+                PUSH_I32(exception_tag_index);
+                frame_sp += cell_num_to_copy;
+
+                /* push exception values for catch, catch_all has none */
+                if (handler_label_type == LABEL_TYPE_CATCH
+                    && cell_num_to_copy > 0) {
+                    word_copy(frame_sp, frame_sp - cell_num_to_copy,
+                              cell_num_to_copy);
+                    frame_ref_copy(FRAME_REF(frame_sp),
+                                   FRAME_REF(frame_sp - cell_num_to_copy),
+                                   cell_num_to_copy);
+                    frame_sp += cell_num_to_copy;
+                }
+                CLEAR_FRAME_REF(frame_sp, frame_sp_old - frame_sp);
+            }
             }
 
-                /* something went wrong. normally, we should always find the
-                 * func label. if not, stop the interpreter */
-                wasm_set_exception(
-                    module, "WASM_OP_THROW hit the bottom of the frame stack");
-                goto got_exception;
+                /* advance to handler */
+                HANDLE_OP_END();
             }
 
             HANDLE_OP(EXT_OP_TRY)
@@ -1992,76 +2011,22 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 cell_num = wasm_value_type_cell_num(value_type);
 
             handle_op_try:
-
-                cache_index = ((uintptr_t)frame_ip)
-                              & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
-                cache_items = exec_env->block_addr_cache[cache_index];
-                if (cache_items[0].start_addr == frame_ip) {
-                    cache_items[0].start_addr = 0;
-                }
-                if (cache_items[1].start_addr == frame_ip) {
-                    cache_items[1].start_addr = 0;
-                }
-
-                /* start at the first opcode following the try and its blocktype
-                 */
-                uint8 *lookup_cursor = frame_ip;
-                uint8 handler_opcode = WASM_OP_UNREACHABLE;
-
-                /* target_addr filled in when END or DELEGATE is found */
-                PUSH_CSP(LABEL_TYPE_TRY, param_cell_num, cell_num, 0);
-
-                /* reset to begin of block */
-                lookup_cursor = frame_ip;
+            {
+                /* find the END or DELEGATE, the handlers are looked up when an
+                 * exception is thrown */
+                uint8 *cursor = frame_ip;
                 do {
-                    /* lookup the next CATCH, CATCH_ALL or END for this TRY */
-                    if (!wasm_loader_find_block_addr(
-                            exec_env, (BlockAddr *)exec_env->block_addr_cache,
-                            lookup_cursor, (uint8 *)-1, LABEL_TYPE_TRY,
-                            &else_addr, &end_addr)) {
-                        /* something went wrong */
+                    end_addr = find_next_handler(exec_env, &cursor);
+                    if (!end_addr) {
                         wasm_set_exception(module, "find block address failed");
                         goto got_exception;
                     }
+                } while (*end_addr != WASM_OP_END
+                         && *end_addr != WASM_OP_DELEGATE);
 
-                    /* place cursor for continuation past opcode */
-                    lookup_cursor = end_addr + 1;
-
-                    /* end_addr points to CATCH, CATCH_ALL, DELEGATE or END */
-                    handler_opcode = *end_addr;
-                    switch (handler_opcode) {
-                        case WASM_OP_CATCH:
-                            skip_leb(lookup_cursor); /* skip tag_index */
-                            PUSH_PTR(end_addr);
-                            break;
-                        case WASM_OP_CATCH_ALL:
-                            PUSH_PTR(end_addr);
-                            break;
-                        case WASM_OP_DELEGATE:
-                            skip_leb(lookup_cursor); /* skip depth */
-                            PUSH_PTR(end_addr);
-                            /* patch target_addr */
-                            (frame_csp - 1)->target_addr = lookup_cursor;
-                            break;
-                        case WASM_OP_END:
-                            PUSH_PTR(0);
-                            /* patch target_addr */
-                            (frame_csp - 1)->target_addr = end_addr;
-                            break;
-                        default:
-                            /* something went wrong */
-                            wasm_set_exception(module,
-                                               "find block address returned an "
-                                               "unexpected opcode");
-                            goto got_exception;
-                    }
-                    /* ... search until the returned address is the END of the
-                     * TRY block */
-                } while (handler_opcode != WASM_OP_END
-                         && handler_opcode != WASM_OP_DELEGATE);
-                /* handler setup on stack complete */
-
+                PUSH_CSP(LABEL_TYPE_TRY, param_cell_num, cell_num, end_addr);
                 HANDLE_OP_END();
+            }
             }
             HANDLE_OP(WASM_OP_CATCH)
             {
@@ -2212,6 +2177,16 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             HANDLE_OP(WASM_OP_END)
             {
                 if (frame_csp > frame->csp_bottom + 1) {
+#if WASM_ENABLE_EXCE_HANDLING != 0
+                    uint8 label_type = (frame_csp - 1)->label_type;
+                    if (label_type == LABEL_TYPE_CATCH
+                        || label_type == LABEL_TYPE_CATCH_ALL) {
+                        /* drop the caught exception below the results */
+                        uint8 *next_ip = frame_ip;
+                        POP_CSP_N(0);
+                        frame_ip = next_ip;
+                    }
+#endif
                     POP_CSP();
                 }
                 else { /* end of function, treat as WASM_OP_RETURN */
@@ -6727,6 +6702,32 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     cur_func = frame->function;
                     UPDATE_ALL_FROM_FRAME();
                 }
+
+#if WASM_ENABLE_EXCE_HANDLING != 0
+                const char *cur_exception = wasm_get_exception(module);
+                bool is_uncaught =
+                    cur_exception
+                    && strstr(cur_exception, "uncaught wasm exception");
+                if (is_uncaught
+                    || (cur_exception
+                        && strstr(cur_exception,
+                                  "exception thrown by stdc++"))) {
+                    /* the exception may be caught here, so free the frame of
+                     * the native function, which a trap leaves behind */
+                    WASMInterpFrame *native_frame =
+                        wasm_exec_env_get_cur_frame(exec_env);
+                    if (native_frame != frame) {
+                        FREE_FRAME(exec_env, native_frame);
+                        wasm_exec_env_set_cur_frame(exec_env, frame);
+                    }
+                }
+                if (is_uncaught) {
+                    /* the native function called back into wasm, which doesn't
+                     * leave its exception here, so only catch_all can catch
+                     * it */
+                    PUSH_I32(INVALID_TAGINDEX);
+                }
+#endif
             }
 
             /* update memory size, no need to update memory ptr as
@@ -6750,8 +6751,19 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                               "exception thrown by stdc++")) {
                     wasm_set_exception(module, NULL);
 
-                    /* setup internal c++ rethrow */
-                    exception_tag_index = 0;
+                    /* setup internal c++ rethrow, the values aren't known */
+                    if (module->module->import_tag_count
+                            + module->module->tag_count
+                        > 0) {
+                        exception_tag_index = 0;
+                    }
+                    else {
+                        SET_INVALID_TAGINDEX(exception_tag_index);
+                    }
+                    cell_num = get_exception_cell_num(
+                        module, (uint32)exception_tag_index);
+                    memset(frame_sp, 0, cell_num * sizeof(uint32));
+                    frame_sp += cell_num;
                     goto find_a_catch_handler;
                 }
 
@@ -6776,13 +6788,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             uint32 cell_num_of_local_stack;
 #if WASM_ENABLE_REF_TYPES != 0 && WASM_ENABLE_GC == 0
             uint32 local_cell_idx;
-#endif
-
-#if WASM_ENABLE_EXCE_HANDLING != 0
-            /* account for exception handlers, bundle them here */
-            uint32 eh_size =
-                cur_wasm_func->exception_handler_count * sizeof(uint8 *);
-            max_stack_cell_num += eh_size;
 #endif
 
             cell_num_of_local_stack = cur_func->param_cell_num

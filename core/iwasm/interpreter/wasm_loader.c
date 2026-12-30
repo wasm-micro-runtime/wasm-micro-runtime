@@ -3767,6 +3767,10 @@ load_import_section(const uint8 *buf, const uint8 *buf_end, WASMModule *module,
                                          error_buf_size)) {
                         return false;
                     }
+                    if (import->u.tag.tag_type->param_cell_num
+                        > module->max_tag_cell_num)
+                        module->max_tag_cell_num =
+                            import->u.tag.tag_type->param_cell_num;
                     break;
 #endif
 
@@ -5347,6 +5351,8 @@ load_tag_section(const uint8 *buf, const uint8 *buf_end, const uint8 *buf_code,
             tag->attribute = tag_attribute;
             tag->type = tag_type;
             tag->tag_type = func_type;
+            if (func_type->param_cell_num > module->max_tag_cell_num)
+                module->max_tag_cell_num = func_type->param_cell_num;
         }
     }
 
@@ -7599,11 +7605,17 @@ wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
     uint32 error_buf_size = sizeof(error_buf);
     uint8 opcode, u8;
     BlockAddr block_stack[16] = { { 0 } }, *block;
+    bool use_cache = true;
+
+#if WASM_ENABLE_EXCE_HANDLING != 0
+    /* The cache may know the END of a try block, but not its handlers */
+    use_cache = label_type != LABEL_TYPE_TRY;
+#endif
 
     i = ((uintptr_t)start_addr) & (uintptr_t)(BLOCK_ADDR_CACHE_SIZE - 1);
     block = block_addr_cache + BLOCK_ADDR_CONFLICT_SIZE * i;
 
-    for (j = 0; j < BLOCK_ADDR_CONFLICT_SIZE; j++) {
+    for (j = 0; use_cache && j < BLOCK_ADDR_CONFLICT_SIZE; j++) {
         if (block[j].start_addr == start_addr) {
             /* Cache hit */
             *p_else_addr = block[j].else_addr;
@@ -7613,7 +7625,8 @@ wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
     }
 
     /* Cache unhit */
-    block_stack[0].start_addr = start_addr;
+    if (use_cache)
+        block_stack[0].start_addr = start_addr;
 
     while (p < code_end_addr) {
         opcode = *p++;
@@ -7650,6 +7663,8 @@ wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
                     /* stop search and return the address of the catch block */
                     return true;
                 }
+                /* skip tag_index */
+                skip_leb(p);
                 break;
             case WASM_OP_CATCH_ALL:
                 if (block_nested_depth == 1) {
@@ -8466,6 +8481,11 @@ typedef struct BranchBlock {
     uint8 *else_addr;
     uint8 *end_addr;
     uint32 stack_cell_num;
+#if WASM_ENABLE_EXCE_HANDLING != 0
+    /* The cells that the interpreter keeps the caught exception in, below the
+     * operands of a catch or catch_all block */
+    uint32 exception_cell_num;
+#endif
 #if WASM_ENABLE_GC != 0
     uint32 reftype_map_num;
     /* Indicate which local is used inside current block, used to validate
@@ -8504,6 +8524,12 @@ typedef struct WASMLoaderContext {
     uint32 frame_ref_size;
     uint32 stack_cell_num;
     uint32 max_stack_cell_num;
+#if WASM_ENABLE_EXCE_HANDLING != 0
+    /* The cells that the interpreter needs besides the operands: the caught
+     * exceptions of all open catch blocks, and room to pass one exception on
+     * from a rethrow or a callee */
+    uint32 exception_cell_num;
+#endif
 
 #if WASM_ENABLE_GC != 0
     /* frame reftype map stack */
@@ -8681,7 +8707,7 @@ wasm_loader_init_local_use_masks(WASMLoaderContext *ctx, uint32 local_count,
     }
 
     /* if current_csp->local_use_mask is not NULL, then it is re-init masks for
-     * else branch, we don't need to allocate memory again */
+     * else or catch branch, we don't need to allocate memory again */
     if (!current_csp->local_use_mask) {
         local_mask_size = (local_count + 7) / sizeof(uint8);
         if (!(current_csp->local_use_mask =
@@ -8692,7 +8718,7 @@ wasm_loader_init_local_use_masks(WASMLoaderContext *ctx, uint32 local_count,
     }
     else {
         local_mask_size = current_csp->local_use_mask_size;
-        bh_assert(current_csp->label_type == LABEL_TYPE_IF);
+        bh_assert(current_csp->label_type != LABEL_TYPE_FUNCTION);
     }
 
     if (current_csp->label_type != LABEL_TYPE_FUNCTION) {
@@ -8835,10 +8861,6 @@ wasm_loader_ctx_init(WASMFunction *func, char *error_buf, uint32 error_buf_size)
         goto fail;
     loader_ctx->frame_csp_boundary = loader_ctx->frame_csp_bottom + 8;
 
-#if WASM_ENABLE_EXCE_HANDLING != 0
-    func->exception_handler_count = 0;
-#endif
-
 #if WASM_ENABLE_FAST_INTERP != 0
     loader_ctx->frame_offset_size = sizeof(int16) * 32;
     if (!(loader_ctx->frame_offset_bottom = loader_ctx->frame_offset =
@@ -8921,6 +8943,26 @@ fail:
 }
 
 static bool
+wasm_loader_update_max_stack(WASMLoaderContext *ctx, char *error_buf,
+                             uint32 error_buf_size)
+{
+    uint32 cell_num = ctx->stack_cell_num;
+
+#if WASM_ENABLE_EXCE_HANDLING != 0
+    cell_num += ctx->exception_cell_num;
+#endif
+    if (cell_num > ctx->max_stack_cell_num) {
+        ctx->max_stack_cell_num = cell_num;
+        if (cell_num > UINT16_MAX) {
+            set_error_buf(error_buf, error_buf_size,
+                          "operand stack depth limit exceeded");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
 wasm_loader_push_frame_ref(WASMLoaderContext *ctx, uint8 type, char *error_buf,
                            uint32 error_buf_size)
 {
@@ -8972,15 +9014,7 @@ wasm_loader_push_frame_ref(WASMLoaderContext *ctx, uint8 type, char *error_buf,
         *ctx->frame_ref++ = type;
     ctx->stack_cell_num += type_cell_num;
 
-    if (ctx->stack_cell_num > ctx->max_stack_cell_num) {
-        ctx->max_stack_cell_num = ctx->stack_cell_num;
-        if (ctx->max_stack_cell_num > UINT16_MAX) {
-            set_error_buf(error_buf, error_buf_size,
-                          "operand stack depth limit exceeded");
-            return false;
-        }
-    }
-    return true;
+    return wasm_loader_update_max_stack(ctx, error_buf, error_buf_size);
 #if WASM_ENABLE_GC != 0
 fail:
     return false;
@@ -9380,6 +9414,9 @@ wasm_loader_pop_frame_csp(WASMLoaderContext *ctx, char *error_buf,
                           uint32 error_buf_size)
 {
     CHECK_CSP_POP();
+#if WASM_ENABLE_EXCE_HANDLING != 0
+    ctx->exception_cell_num -= (ctx->frame_csp - 1)->exception_cell_num;
+#endif
 #if WASM_ENABLE_FAST_INTERP != 0
     if ((ctx->frame_csp - 1)->param_frame_offsets)
         wasm_runtime_free((ctx->frame_csp - 1)->param_frame_offsets);
@@ -11642,6 +11679,40 @@ fail:
         _cur_block->is_stack_polymorphic = flag;             \
     } while (0)
 
+#if WASM_ENABLE_EXCE_HANDLING != 0
+/* Close the preceding part of the try block and start a catch or catch_all */
+static bool
+begin_catch_block(WASMLoaderContext *loader_ctx, uint8 label_type,
+                  uint32 tag_cell_num, uint32 local_count, char *error_buf,
+                  uint32 error_buf_size)
+{
+    BranchBlock *cur_block = loader_ctx->frame_csp - 1;
+
+    /* the values left by the preceding part must match the result type */
+    if (!check_block_stack(loader_ctx, cur_block, error_buf, error_buf_size))
+        return false;
+
+#if WASM_ENABLE_GC != 0
+    if (!wasm_loader_init_local_use_masks(loader_ctx, local_count, error_buf,
+                                          error_buf_size))
+        return false;
+#else
+    (void)local_count;
+#endif
+
+    RESET_STACK();
+    SET_CUR_BLOCK_STACK_POLYMORPHIC_STATE(false);
+
+    /* the interpreter keeps the tag index and the values for rethrow */
+    loader_ctx->exception_cell_num -= cur_block->exception_cell_num;
+    cur_block->exception_cell_num = 1 + tag_cell_num;
+    loader_ctx->exception_cell_num += cur_block->exception_cell_num;
+    cur_block->label_type = label_type;
+
+    return wasm_loader_update_max_stack(loader_ctx, error_buf, error_buf_size);
+}
+#endif /* end of WASM_ENABLE_EXCE_HANDLING != 0 */
+
 #define BLOCK_HAS_PARAM(block_type) \
     (!block_type.is_value_type && block_type.u.type->param_count > 0)
 
@@ -11898,6 +11969,12 @@ wasm_loader_prepare_bytecode(WASMModule *module, WASMFunction *func,
     loader_ctx->ref_type_set = module->ref_type_set;
     loader_ctx->ref_type_tmp = &wasm_ref_type;
 #endif
+#if WASM_ENABLE_EXCE_HANDLING != 0
+    loader_ctx->exception_cell_num = 1 + module->max_tag_cell_num;
+    if (!wasm_loader_update_max_stack(loader_ctx, error_buf, error_buf_size)) {
+        goto fail;
+    }
+#endif
 
 #if WASM_ENABLE_FAST_INTERP != 0
     /* For the first traverse, the initial value of preserved_local_offset has
@@ -12063,21 +12140,6 @@ re_scan:
             case WASM_OP_LOOP:
 #if WASM_ENABLE_EXCE_HANDLING != 0
             case WASM_OP_TRY:
-                if (opcode == WASM_OP_TRY) {
-                    /*
-                     * keep track of exception handlers to account for
-                     * memory allocation
-                     */
-                    func->exception_handler_count++;
-
-                    /*
-                     * try is a block
-                     * do nothing special, but execution continues to
-                     * to handle_op_block_and_loop,
-                     * and that be pushes the csp
-                     */
-                }
-
 #endif
 #if WASM_ENABLE_FAST_INTERP != 0
                 PRESERVE_LOCAL_FOR_BLOCK();
@@ -12535,9 +12597,19 @@ re_scan:
                     goto fail;
 
                 BranchBlock *cur_block = loader_ctx->frame_csp - 1;
-                uint8 label_type = cur_block->label_type;
 
-                (void)label_type;
+                /* only a try without a catch or catch_all can delegate */
+                if (cur_block->label_type != LABEL_TYPE_TRY) {
+                    set_error_buf(error_buf, error_buf_size,
+                                  "Unexpected block sequence encountered.");
+                    goto fail;
+                }
+
+                /* check whether block stack matches its result type */
+                if (!check_block_stack(loader_ctx, cur_block, error_buf,
+                                       error_buf_size))
+                    goto fail;
+
                 /* DELEGATE ends the block */
                 POP_CSP();
                 break;
@@ -12586,14 +12658,10 @@ re_scan:
                     goto fail;
                 }
 
-                /*
-                 * replace frame_csp by LABEL_TYPE_CATCH
-                 */
-                cur_block->label_type = LABEL_TYPE_CATCH;
-
-                /* RESET_STACK removes the values pushed in TRY or previous
-                 * CATCH Blocks */
-                RESET_STACK();
+                if (!begin_catch_block(loader_ctx, LABEL_TYPE_CATCH,
+                                       func_type->param_cell_num, local_count,
+                                       error_buf, error_buf_size))
+                    goto fail;
 
 #if WASM_ENABLE_GC != 0
                 WASMRefType *ref_type;
@@ -12629,13 +12697,11 @@ re_scan:
                     goto fail;
                 }
 
-                /* no immediates */
-                /* replace frame_csp by LABEL_TYPE_CATCH_ALL */
-                cur_block->label_type = LABEL_TYPE_CATCH_ALL;
-
-                /* RESET_STACK removes the values pushed in TRY or previous
-                 * CATCH Blocks */
-                RESET_STACK();
+                /* no immediates, any tag may be caught */
+                if (!begin_catch_block(loader_ctx, LABEL_TYPE_CATCH_ALL,
+                                       module->max_tag_cell_num, local_count,
+                                       error_buf, error_buf_size))
+                    goto fail;
 
                 /* catch_all has no tagtype and therefore no parameters */
                 break;
