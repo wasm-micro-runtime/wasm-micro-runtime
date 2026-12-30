@@ -2264,6 +2264,66 @@
                 "stdout content": "",
                 "description": "fd_readdir on a character device returns ENOTDIR instead of using the directory stream"
             }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                5358
+            ],
+            "runtime": "iwasm-default",
+            "file": "rounding_snan.wasm",
+            "mode": "classic-interp",
+            "options": "-f all_quiet",
+            "argument": "",
+            "expected return": {
+                "ret code": 0,
+                "stdout content": "0x0:i32",
+                "description": "f32/f64 ceil, floor, trunc and nearest quiet a signalling NaN, classic interpreter"
+            }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                5358
+            ],
+            "runtime": "iwasm-default",
+            "file": "rounding_snan.wasm",
+            "mode": "fast-interp",
+            "options": "-f all_quiet",
+            "argument": "",
+            "expected return": {
+                "ret code": 0,
+                "stdout content": "0x0:i32",
+                "description": "f32/f64 ceil, floor, trunc and nearest quiet a signalling NaN, fast interpreter"
+            }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                5358
+            ],
+            "compile_options": {
+                "compiler": "wamrc",
+                "only compile": false,
+                "in file": "rounding_snan.wasm",
+                "out file": "out.aot",
+                "options": "",
+                "expected return": {
+                    "ret code": 0,
+                    "stdout content": "Compile success",
+                    "description": "expected compile successfully"
+                }
+            },
+            "runtime": "iwasm-default",
+            "file": "out.aot",
+            "mode": "aot",
+            "options": "--heap-size=0 -f all_quiet",
+            "argument": "",
+            "expected return": {
+                "ret code": 0,
+                "stdout content": "0x0:i32",
+                "description": "f32/f64 ceil, floor, trunc and nearest quiet a signalling NaN, AOT"
+            }
         }
     ]
 }

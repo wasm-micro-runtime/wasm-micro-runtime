@@ -125,6 +125,7 @@ unset(_unit_test_run_mode)
 
 add_subdirectory(alloc-with-usage)
 add_subdirectory(exception-handling)
+add_subdirectory(float-rounding-nan)
 add_subdirectory(gc)
 add_subdirectory(instruction-metering)
 add_subdirectory(interpreter)
