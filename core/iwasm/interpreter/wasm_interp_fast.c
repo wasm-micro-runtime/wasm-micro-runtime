@@ -719,6 +719,20 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
         frame_ip += 4;                                                        \
     } while (0)
 
+/* Rounding operations return an arithmetic (quiet) NaN for every NaN input.
+   The host ceil/floor/trunc/rint functions do not guarantee that: GCC
+   expands them inline on x86-64 without SSE4.1 and returns a signalling NaN
+   input unchanged, so quiet the result explicitly. abs must keep using
+   DEF_OP_MATH since it has to preserve the signalling NaN payload bits. */
+#define DEF_OP_MATH_QUIET(src_type, src_op_type, method)                       \
+    do {                                                                       \
+        src_type src_val;                                                      \
+        src_val = GET_OPERAND(src_type, src_op_type, 0);                       \
+        src_val = method(src_val);                                             \
+        SET_OPERAND(src_op_type, 2, isnan(src_val) ? (src_type)NAN : src_val); \
+        frame_ip += 4;                                                         \
+    } while (0)
+
 #define TRUNC_FUNCTION(func_name, src_type, dst_type, signed_type)  \
     static dst_type func_name(src_type src_value, src_type src_min, \
                               src_type src_max, dst_type dst_min,   \
@@ -4596,25 +4610,25 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
             HANDLE_OP(WASM_OP_F32_CEIL)
             {
-                DEF_OP_MATH(float32, F32, ceilf);
+                DEF_OP_MATH_QUIET(float32, F32, ceilf);
                 HANDLE_OP_END();
             }
 
             HANDLE_OP(WASM_OP_F32_FLOOR)
             {
-                DEF_OP_MATH(float32, F32, floorf);
+                DEF_OP_MATH_QUIET(float32, F32, floorf);
                 HANDLE_OP_END();
             }
 
             HANDLE_OP(WASM_OP_F32_TRUNC)
             {
-                DEF_OP_MATH(float32, F32, truncf);
+                DEF_OP_MATH_QUIET(float32, F32, truncf);
                 HANDLE_OP_END();
             }
 
             HANDLE_OP(WASM_OP_F32_NEAREST)
             {
-                DEF_OP_MATH(float32, F32, rintf);
+                DEF_OP_MATH_QUIET(float32, F32, rintf);
                 HANDLE_OP_END();
             }
 
@@ -4702,25 +4716,25 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
             HANDLE_OP(WASM_OP_F64_CEIL)
             {
-                DEF_OP_MATH(float64, F64, ceil);
+                DEF_OP_MATH_QUIET(float64, F64, ceil);
                 HANDLE_OP_END();
             }
 
             HANDLE_OP(WASM_OP_F64_FLOOR)
             {
-                DEF_OP_MATH(float64, F64, floor);
+                DEF_OP_MATH_QUIET(float64, F64, floor);
                 HANDLE_OP_END();
             }
 
             HANDLE_OP(WASM_OP_F64_TRUNC)
             {
-                DEF_OP_MATH(float64, F64, trunc);
+                DEF_OP_MATH_QUIET(float64, F64, trunc);
                 HANDLE_OP_END();
             }
 
             HANDLE_OP(WASM_OP_F64_NEAREST)
             {
-                DEF_OP_MATH(float64, F64, rint);
+                DEF_OP_MATH_QUIET(float64, F64, rint);
                 HANDLE_OP_END();
             }
 
