@@ -95,6 +95,9 @@ wasm_interp_interp_frame_size(unsigned all_cell_num)
     frame_size =
         (uint32)offsetof(WASMInterpFrame, lp) + align_uint(all_cell_num * 5, 4);
 #endif
+    /* Reserve alignment padding before csp_bottom (WASMBranchBlock*). */
+    frame_size += sizeof(uintptr_t) - sizeof(uint32);
+    frame_size = align_uint(frame_size, sizeof(uintptr_t));
 #else
     frame_size = (uint32)offsetof(WASMInterpFrame, operand) + all_cell_num * 4;
 #endif
