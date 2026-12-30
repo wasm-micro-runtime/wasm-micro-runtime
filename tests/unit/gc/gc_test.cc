@@ -22,6 +22,8 @@ class WasmGCTest : public testing::Test
         init_args.mem_alloc_type = Alloc_With_Pool;
         init_args.mem_alloc_option.pool.heap_buf = global_heap_buf;
         init_args.mem_alloc_option.pool.heap_size = sizeof(global_heap_buf);
+        /* small, so that a test can fill it quickly */
+        init_args.gc_heap_size = 16 * 1024;
 
         ASSERT_EQ(wasm_runtime_full_init(&init_args), true);
 
@@ -130,4 +132,44 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
 
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
+}
+
+TEST_F(WasmGCTest, Test_operand_survives_gc)
+{
+    struct {
+        const char *name;
+        uint32 expected;
+    } funcs[] = {
+        { "convert_operand", 11 },
+        { "convert_stack", 22 },
+        { "array_new", 33 },
+    };
+    uint32 churn, argv[1];
+
+    ASSERT_TRUE(load_wasm_file("gc_roots.wasm")) << error_buf;
+
+    /* The heap of a new instance holds less than 1000 of the objects, so for
+       one of the values it is full when the tested opcode allocates memory */
+    for (churn = 1; churn <= 1000; churn++) {
+        for (auto &func : funcs) {
+            module_inst = wasm_runtime_instantiate(
+                module, 8192, 8192, error_buf, sizeof(error_buf));
+            ASSERT_NE(module_inst, nullptr) << error_buf;
+            exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+            ASSERT_NE(exec_env, nullptr);
+            func_inst = wasm_runtime_lookup_function(module_inst, func.name);
+            ASSERT_NE(func_inst, nullptr) << func.name;
+
+            argv[0] = churn;
+            ASSERT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 1, argv))
+                << func.name << " " << churn << ": "
+                << wasm_runtime_get_exception(module_inst);
+            ASSERT_EQ(argv[0], func.expected) << func.name << " " << churn;
+
+            wasm_runtime_destroy_exec_env(exec_env);
+            wasm_runtime_deinstantiate(module_inst);
+        }
+    }
+
+    wasm_runtime_unload(module);
 }
