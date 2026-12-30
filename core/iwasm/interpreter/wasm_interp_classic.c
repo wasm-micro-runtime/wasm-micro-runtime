@@ -1648,8 +1648,10 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
     if (memory)
         is_memory64 = memory->is_memory64;
 #endif
-#if WASM_ENABLE_MULTI_MEMORY != 0
+#if WASM_ENABLE_MULTI_MEMORY != 0 || WASM_ENABLE_BULK_MEMORY != 0
     uint32 memidx = 0;
+#endif
+#if WASM_ENABLE_MULTI_MEMORY != 0
     uint32 memidx_cached = (uint32)-1;
 #endif
 
@@ -5726,12 +5728,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         uint8 *data;
 
                         read_leb_uint32(frame_ip, frame_ip_end, segment);
-#if WASM_ENABLE_MULTI_MEMORY != 0
                         read_leb_memidx(frame_ip, frame_ip_end, memidx);
-#else
-                        /* skip memory index */
-                        frame_ip++;
-#endif
 
                         bytes = (uint64)(uint32)POP_I32();
                         offset = (uint64)(uint32)POP_I32();
@@ -5796,13 +5793,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         src = POP_MEM_OFFSET();
                         dst = POP_MEM_OFFSET();
 
-#if WASM_ENABLE_MULTI_MEMORY != 0
                         /* dst memidx */
                         read_leb_memidx(frame_ip, frame_ip_end, memidx);
-#else
-                        /* skip dst memidx */
-                        frame_ip += 1;
-#endif
                         // TODO: apply memidx
 #if WASM_ENABLE_THREAD_MGR != 0
                         linear_mem_size = get_linear_mem_size();
@@ -5824,13 +5816,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         }
 #endif /* end of OS_ENABLE_HW_BOUND_CHECK */
 
-#if WASM_ENABLE_MULTI_MEMORY != 0
                         /* src memidx */
                         read_leb_memidx(frame_ip, frame_ip_end, memidx);
-#else
-                        /* skip src memidx */
-                        frame_ip += 1;
-#endif
                         // TODO: apply memidx
 #if WASM_ENABLE_THREAD_MGR != 0
                         linear_mem_size = get_linear_mem_size();
@@ -5873,12 +5860,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         mem_offset_t dst, len;
                         uint8 fill_val, *mdst;
 
-#if WASM_ENABLE_MULTI_MEMORY != 0
                         read_leb_memidx(frame_ip, frame_ip_end, memidx);
-#else
-                        /* skip memory index */
-                        frame_ip++;
-#endif
 
                         len = POP_MEM_OFFSET();
                         fill_val = POP_I32();
