@@ -6818,7 +6818,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             frame->sp_boundary = frame->sp_bottom + max_stack_cell_num;
 
             frame_csp = frame->csp_bottom =
-                (WASMBranchBlock *)frame->sp_boundary;
+                (WASMBranchBlock *)(((uintptr_t)frame->sp_boundary
+                                     + sizeof(uintptr_t) - 1)
+                                    & ~(sizeof(uintptr_t) - 1));
             frame->csp_boundary =
                 frame->csp_bottom + cur_wasm_func->max_block_num;
 
