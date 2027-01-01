@@ -16,7 +16,8 @@
 #define R_RISCV_LO12_I 27
 #define R_RISCV_LO12_S 28
 
-#define RV_OPCODE_SW 0x23
+#define RV_PCREL_HI20_MAP_SIZE 256
+#define RV_PCREL_LO12_BIAS 4096
 
 #undef NEED_SOFT_FP
 #undef NEED_SOFT_DP
@@ -282,6 +283,121 @@ rv_calc_imm(int32 imm, int32 *imm_hi, int32 *imm_lo)
     *imm_hi = hi;
 }
 
+static uint32
+rv_addr_hash(const void *key)
+{
+    uint64 v = (uint64)(uintptr_t)key >> 1;
+    return (uint32)(v ^ (v >> 17) ^ (v >> 34));
+}
+
+static bool
+rv_addr_equal(void *key1, void *key2)
+{
+    return key1 == key2;
+}
+
+static bool
+rv_calc_pcrel_imm(AOTModule *module, uint8 *addr, void *symbol_addr,
+                  int64 reloc_addend, int32 symbol_index, int32 *imm_hi,
+                  int32 *imm_lo)
+{
+    int64 offset = 0;
+#if __riscv_xlen == 64
+    uint64 sym_delta = (uint64)(uintptr_t)symbol_addr - (uint64)(uintptr_t)addr;
+    bool in_range = false;
+
+    if (!((reloc_addend > 0 && (int64)sym_delta > INT64_MAX - reloc_addend)
+          || (reloc_addend < 0
+              && (int64)sym_delta < INT64_MIN - reloc_addend))) {
+        offset = (int64)sym_delta + reloc_addend;
+        in_range = (offset >= -0x80000800LL && offset <= 0x7ffff7ffLL);
+    }
+
+    if (!in_range && module && symbol_index >= 0 && reloc_addend == 0
+        && get_plt_item_size() > 0) {
+        /* Redirect out-of-range runtime symbol reference through PLT */
+        symbol_addr = (uint8 *)module->code + module->code_size
+                      - get_plt_table_size()
+                      + get_plt_item_size() * symbol_index;
+        sym_delta = (uint64)(uintptr_t)symbol_addr - (uint64)(uintptr_t)addr;
+        offset = (int64)sym_delta;
+        in_range = (offset >= -0x80000800LL && offset <= 0x7ffff7ffLL);
+    }
+
+    if (!in_range) {
+        return false;
+    }
+#else
+    /* On RV32, PC-relative arithmetic wraps modulo 2^32. */
+    offset = (int64)(int32)((uint32)(uintptr_t)symbol_addr
+                            - (uint32)(uintptr_t)addr + (uint32)reloc_addend);
+    (void)module;
+    (void)symbol_index;
+#endif
+
+    {
+        int64 hi = offset / 4096;
+        int64 r = offset % 4096;
+
+        if (r > 2047) {
+            hi++;
+        }
+        else if (r < -2048) {
+            hi--;
+        }
+
+        *imm_hi = (int32)hi;
+        *imm_lo = (int32)(offset - (hi * 4096));
+    }
+
+    return true;
+}
+
+static bool
+rv_record_pcrel_hi20(AOTModule *module, uint8 *addr, uint64 reloc_offset,
+                     int32 imm_lo, char *error_buf, uint32 error_buf_size)
+{
+    void *encoded_lo12;
+    char buf[128];
+
+    if (!module) {
+        set_error_buf(error_buf, error_buf_size,
+                      "AOT module load failed: NULL module in relocation.");
+        return false;
+    }
+
+    if (!module->riscv_pcrel_hi20_map) {
+        module->riscv_pcrel_hi20_map =
+            bh_hash_map_create(RV_PCREL_HI20_MAP_SIZE, false, rv_addr_hash,
+                               rv_addr_equal, NULL, NULL);
+        if (!module->riscv_pcrel_hi20_map) {
+            set_error_buf(error_buf, error_buf_size,
+                          "AOT module load failed: allocate memory failed.");
+            return false;
+        }
+    }
+
+    if (bh_hash_map_find(module->riscv_pcrel_hi20_map, (void *)addr)) {
+        snprintf(buf, sizeof(buf),
+                 "AOT module load failed: duplicate R_RISCV_PCREL_HI20 "
+                 "at offset 0x%" PRIx64 ".",
+                 reloc_offset);
+        set_error_buf(error_buf, error_buf_size, buf);
+        return false;
+    }
+
+    /* Bias imm_lo [-2048, 2047] so 0 is distinguishable from NULL. */
+    encoded_lo12 = (void *)(uintptr_t)(uint32)(imm_lo + RV_PCREL_LO12_BIAS);
+    if (!bh_hash_map_insert(module->riscv_pcrel_hi20_map, (void *)addr,
+                            encoded_lo12)) {
+        set_error_buf(error_buf, error_buf_size,
+                      "AOT module load failed: allocate memory failed.");
+        return false;
+    }
+
+    return true;
+}
+
 uint32
 get_plt_table_size()
 {
@@ -412,39 +528,43 @@ apply_relocation(AOTModule *module, uint8 *target_section_addr,
 
         case R_RISCV_CALL:
         case R_RISCV_CALL_PLT:
-        case R_RISCV_PCREL_HI20: /* S + A - P */
         {
-            val = (int32)(intptr_t)((uint8 *)symbol_addr + reloc_addend - addr);
-
-            CHECK_RELOC_OFFSET(sizeof(uint32));
-            if (val != (intptr_t)((uint8 *)symbol_addr + reloc_addend - addr)) {
-                if (symbol_index >= 0) {
-                    /* Call runtime function by plt code */
-                    symbol_addr = (uint8 *)module->code + module->code_size
-                                  - get_plt_table_size()
-                                  + get_plt_item_size() * symbol_index;
-                    val = (int32)(intptr_t)((uint8 *)symbol_addr - addr);
-                }
-            }
-
-            if (val != (intptr_t)((uint8 *)symbol_addr + reloc_addend - addr)) {
+            CHECK_RELOC_OFFSET(sizeof(uint32) * 2);
+            if (!rv_calc_pcrel_imm(module, addr, symbol_addr, reloc_addend,
+                                   symbol_index, &imm_hi, &imm_lo)) {
                 goto fail_addr_out_of_range;
             }
 
-            rv_calc_imm(val, &imm_hi, &imm_lo);
+            /* Patch AUIPC (U-type) at addr and JALR (I-type) at addr + 4. */
+            insn = (int32)rv_get_val((uint16 *)addr);
+            insn = (insn & 0x00000fff) | (int32)((uint32)imm_hi << 12);
+            rv_set_val((uint16 *)addr, (uint32)insn);
 
-            rv_add_val((uint16 *)addr, (imm_hi << 12));
-            if ((rv_get_val((uint16 *)(addr + 4)) & 0x7f) == RV_OPCODE_SW) {
-                /* Adjust imm for SW : S-type */
-                val = (((int32)imm_lo >> 5) << 25)
-                      + (((int32)imm_lo & 0x1f) << 7);
+            insn = (int32)rv_get_val((uint16 *)(addr + 4));
+            insn =
+                (insn & 0x000fffff) | (int32)(((uint32)imm_lo & 0xfff) << 20);
+            rv_set_val((uint16 *)(addr + 4), (uint32)insn);
+            break;
+        }
 
-                rv_add_val((uint16 *)(addr + 4), val);
+        case R_RISCV_PCREL_HI20: /* S + A - P */
+        {
+            CHECK_RELOC_OFFSET(sizeof(uint32));
+            if (!rv_calc_pcrel_imm(module, addr, symbol_addr, reloc_addend,
+                                   symbol_index, &imm_hi, &imm_lo)) {
+                goto fail_addr_out_of_range;
             }
-            else {
-                /* Adjust imm for MV(ADDI)/JALR : I-type */
-                rv_add_val((uint16 *)(addr + 4), ((int32)imm_lo << 20));
+
+            if (!rv_record_pcrel_hi20(module, addr, reloc_offset, imm_lo,
+                                      error_buf, error_buf_size)) {
+                return false;
             }
+
+            /* Only patch the AUIPC instruction; paired LO12 relocations are
+               patched at their own offsets using the recorded imm_lo. */
+            insn = (int32)rv_get_val((uint16 *)addr);
+            insn = (insn & 0x00000fff) | (int32)((uint32)imm_hi << 12);
+            rv_set_val((uint16 *)addr, (uint32)insn);
             break;
         }
 
@@ -464,32 +584,55 @@ apply_relocation(AOTModule *module, uint8 *target_section_addr,
             break;
         }
 
-        case R_RISCV_PCREL_LO12_I: /* S - P */
-        case R_RISCV_PCREL_LO12_S: /* S - P */
+        case R_RISCV_PCREL_LO12_I: /* low 12 bits of paired HI20 */
+        case R_RISCV_PCREL_LO12_S: /* low 12 bits of paired HI20 */
         {
-            /* Already handled in R_RISCV_PCREL_HI20, it should be skipped for
-             * most cases. But it is still needed for some special cases, e.g.
-             * ```
-             * label:
-             *    auipc t0, %pcrel_hi(symbol)   # R_RISCV_PCREL_HI20 (symbol)
-             *    lui t1, 1
-             *    lw t2, t0, %pcrel_lo(label)   # R_RISCV_PCREL_LO12_I (label)
-             *    add t2, t2, t1
-             *    sw t2, t0, %pcrel_lo(label)   # R_RISCV_PCREL_LO12_S (label)
-             * ```
-             * In this case, the R_RISCV_PCREL_LO12_I/S relocation should be
-             * handled after R_RISCV_PCREL_HI20 relocation.
-             *
-             * So, if the R_RISCV_PCREL_LO12_I/S relocation is not followed by
-             * R_RISCV_PCREL_HI20 relocation, it should be handled here but
-             * not implemented yet.
-             */
+            uintptr_t sec_off;
+            uintptr_t hi20_off_u;
+            uintptr_t hi20_addr;
+            void *val_ptr;
 
-            if ((uintptr_t)addr - (uintptr_t)symbol_addr
-                    - (uintptr_t)reloc_addend
-                != 4) {
+            CHECK_RELOC_OFFSET(sizeof(uint32));
+
+            if ((int64)(intptr_t)reloc_addend != reloc_addend) {
                 goto fail_addr_out_of_range;
             }
+            sec_off = (uintptr_t)symbol_addr - (uintptr_t)target_section_addr;
+            hi20_off_u = sec_off + (uintptr_t)(intptr_t)reloc_addend;
+            if (hi20_off_u > (uintptr_t)target_section_size
+                || (uintptr_t)target_section_size - hi20_off_u
+                       < sizeof(uint32)) {
+                goto fail_addr_out_of_range;
+            }
+
+            hi20_addr = (uintptr_t)target_section_addr + hi20_off_u;
+            val_ptr = (module && module->riscv_pcrel_hi20_map)
+                          ? bh_hash_map_find(module->riscv_pcrel_hi20_map,
+                                             (void *)hi20_addr)
+                          : NULL;
+            if (!val_ptr) {
+                snprintf(buf, sizeof(buf),
+                         "AOT module load failed: missing paired "
+                         "R_RISCV_PCREL_HI20 for %s at offset 0x%" PRIx64 ".",
+                         reloc_type_to_str(reloc_type), reloc_offset);
+                set_error_buf(error_buf, error_buf_size, buf);
+                return false;
+            }
+
+            imm_lo = (int32)(uintptr_t)val_ptr - RV_PCREL_LO12_BIAS;
+            insn = (int32)rv_get_val((uint16 *)addr);
+            if (reloc_type == R_RISCV_PCREL_LO12_I) {
+                /* I-type: imm[11:0] at bits [31:20] */
+                insn = (insn & 0x000fffff)
+                       | (int32)(((uint32)imm_lo & 0xfff) << 20);
+            }
+            else {
+                /* S-type: imm[11:5] at bits [31:25], imm[4:0] at bits [11:7] */
+                insn = (insn & 0x01fff07f)
+                       | (int32)((((uint32)imm_lo >> 5) & 0x7f) << 25)
+                       | (int32)(((uint32)imm_lo & 0x1f) << 7);
+            }
+            rv_set_val((uint16 *)addr, (uint32)insn);
             break;
         }
 
