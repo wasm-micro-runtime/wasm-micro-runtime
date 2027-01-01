@@ -15,6 +15,11 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 file(GLOB_RECURSE source_all ${CMAKE_CURRENT_SOURCE_DIR}/*.cc)
 
+# atomic_notify_test.cc needs -Wl,--wrap, which Apple ld does not support
+if(APPLE)
+  list(FILTER source_all EXCLUDE REGEX ".*/atomic_notify_test\\.cc$")
+endif()
+
 set(unit_test_sources
   ${source_all}
   ${WAMR_RUNTIME_LIB_SOURCE}
@@ -24,6 +29,11 @@ set(unit_test_sources
 add_executable(wasi_thread_test ${unit_test_sources})
 
 target_link_libraries(wasi_thread_test ${LLVM_AVAILABLE_LIBS} gtest_main)
+
+# atomic_notify_test.cc uses it to see when a thread is in the wait list
+if(NOT APPLE)
+  target_link_options(wasi_thread_test PRIVATE -Wl,--wrap=os_cond_reltimedwait)
+endif()
 
 gtest_discover_tests(wasi_thread_test)
 

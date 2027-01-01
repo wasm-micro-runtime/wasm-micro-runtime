@@ -149,25 +149,22 @@ is_wait_node_exists(bh_list *wait_list, AtomicWaitNode *node)
 static uint32
 notify_wait_list(bh_list *wait_list, uint32 count)
 {
-    AtomicWaitNode *node, *next;
-    uint32 i, notify_count = count;
-
-    if (count > wait_list->len)
-        notify_count = wait_list->len;
+    AtomicWaitNode *node;
+    uint32 notify_count = 0;
 
     node = bh_list_first_elem(wait_list);
-    if (!node)
-        return 0;
 
-    for (i = 0; i < notify_count; i++) {
-        bh_assert(node);
-        next = bh_list_elem_next(node);
+    while (node && notify_count < count) {
+        /* A notified node stays in the list until its thread wakes up and
+           removes it, so it must not be notified and counted again */
+        if (node->status == S_WAITING) {
+            node->status = S_NOTIFIED;
+            /* wakeup */
+            os_cond_signal(&node->wait_cond);
+            notify_count++;
+        }
 
-        node->status = S_NOTIFIED;
-        /* wakeup */
-        os_cond_signal(&node->wait_cond);
-
-        node = next;
+        node = bh_list_elem_next(node);
     }
 
     return notify_count;
@@ -177,6 +174,7 @@ static AtomicWaitInfo *
 acquire_wait_info(void *address, AtomicWaitNode *wait_node)
 {
     AtomicWaitInfo *wait_info = NULL;
+    bh_list_link *tail;
     bh_list_status ret;
 
     bh_assert(address != NULL);
@@ -207,9 +205,15 @@ acquire_wait_info(void *address, AtomicWaitNode *wait_node)
         }
     }
 
-    ret = bh_list_insert(wait_info->wait_list, wait_node);
-    bh_assert(ret == BH_LIST_SUCCESS);
-    (void)ret;
+    /* Append to the tail since bh_list_insert() inserts at the head, while
+       the threads must be notified in the order in which they started to
+       wait */
+    tail = &wait_info->wait_list->head;
+    while (tail->next)
+        tail = tail->next;
+    wait_node->l.next = NULL;
+    tail->next = &wait_node->l;
+    wait_info->wait_list->len++;
 
     return wait_info;
 }
