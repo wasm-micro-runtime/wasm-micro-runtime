@@ -734,8 +734,10 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
         read_leb_uint32(p, p_end, res);                        \
         if (!(res & OPT_MEMIDX_FLAG))                          \
             memidx = 0;                                        \
-        else                                                   \
+        else {                                                 \
+            res &= ~OPT_MEMIDX_FLAG;                           \
             read_leb_uint32(p, p_end, memidx);                 \
+        }                                                      \
         if (memidx != memidx_cached) {                         \
             memory = wasm_get_memory_with_idx(module, memidx); \
             linear_mem_size = GET_LINEAR_MEMORY_SIZE(memory);  \
@@ -6179,7 +6181,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 opcode = (uint8)opcode1;
 
                 if (opcode != WASM_OP_ATOMIC_FENCE) {
-                    read_leb_uint32(frame_ip, frame_ip_end, align);
+                    read_leb_memarg(frame_ip, frame_ip_end, align);
                     read_leb_mem_offset(frame_ip, frame_ip_end, offset);
                 }
 
