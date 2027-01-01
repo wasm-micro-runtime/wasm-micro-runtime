@@ -269,6 +269,15 @@ typedef struct AOTModule {
     void **got_func_ptrs;
 #endif
 
+#if defined(BUILD_TARGET_RISCV64_LP64D) || defined(BUILD_TARGET_RISCV64_LP64) \
+    || defined(BUILD_TARGET_RISCV32_ILP32D)                                   \
+    || defined(BUILD_TARGET_RISCV32_ILP32F)                                   \
+    || defined(BUILD_TARGET_RISCV32_ILP32)
+    /* Transient map from R_RISCV_PCREL_HI20 address to biased low-12 imm
+       while relocating a single section group. */
+    HashMap *riscv_pcrel_hi20_map;
+#endif
+
     /* data sections in AOT object file, including .data, .rodata
        and .rodata.cstN. */
     AOTObjectDataSection *data_sections;

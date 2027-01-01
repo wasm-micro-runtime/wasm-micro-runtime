@@ -3174,6 +3174,17 @@ str2uint64(const char *buf, uint64 *p_res)
 #define R_X86_64_GOTPCRELX 41     /* relaxable GOTPCREL */
 #define R_X86_64_REX_GOTPCRELX 42 /* relaxable GOTPCREL with REX prefix */
 
+#if defined(BUILD_TARGET_RISCV64_LP64D) || defined(BUILD_TARGET_RISCV64_LP64) \
+    || defined(BUILD_TARGET_RISCV32_ILP32D)                                   \
+    || defined(BUILD_TARGET_RISCV32_ILP32F)                                   \
+    || defined(BUILD_TARGET_RISCV32_ILP32)
+#define AOT_RISCV_TARGET 1
+#define R_RISCV_PCREL_LO12_I 24
+#define R_RISCV_PCREL_LO12_S 25
+#else
+#define AOT_RISCV_TARGET 0
+#endif
+
 static bool
 is_text_section(const char *section_name)
 {
@@ -3196,6 +3207,11 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
     char symbol_buf[128] = { 0 }, *symbol, *p;
     void *symbol_addr;
     AOTRelocation *relocation = group->relocations;
+    bool ret = false;
+#if AOT_RISCV_TARGET != 0
+    uint32 pass = 0;
+    bool has_pcrel_lo12 = false;
+#endif
 
     if (group->relocation_count > 0 && !aot_text) {
         set_error_buf(error_buf, error_buf_size,
@@ -3203,15 +3219,33 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
         return false;
     }
 
+#if AOT_RISCV_TARGET != 0
+next_pass:
+    relocation = group->relocations;
+#endif
     for (i = 0; i < group->relocation_count; i++, relocation++) {
         int32 symbol_index = -1;
+#if AOT_RISCV_TARGET != 0
+        /* Defer R_RISCV_PCREL_LO12_{I,S} to a second pass so paired
+           R_RISCV_PCREL_HI20 entries are recorded regardless of order. */
+        bool is_pcrel_lo12 =
+            relocation->relocation_type == R_RISCV_PCREL_LO12_I
+            || relocation->relocation_type == R_RISCV_PCREL_LO12_S;
+        if (pass == 0 && is_pcrel_lo12) {
+            has_pcrel_lo12 = true;
+            continue;
+        }
+        if (pass == 1 && !is_pcrel_lo12) {
+            continue;
+        }
+#endif
         symbol_len = (uint32)strlen(relocation->symbol_name);
         if (symbol_len + 1 <= sizeof(symbol_buf))
             symbol = symbol_buf;
         else {
             if (!(symbol = loader_malloc(symbol_len + 1, error_buf,
                                          error_buf_size))) {
-                return false;
+                goto fail;
             }
         }
         bh_memcpy_s(symbol, symbol_len, relocation->symbol_name, symbol_len);
@@ -3400,15 +3434,31 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
                 module, aot_text, aot_text_size, relocation->relocation_offset,
                 relocation->relocation_addend, relocation->relocation_type,
                 symbol_addr, symbol_index, error_buf, error_buf_size))
-            return false;
+            goto fail;
     }
 
-    return true;
+#if AOT_RISCV_TARGET != 0
+    if (pass == 0 && has_pcrel_lo12) {
+        pass = 1;
+        goto next_pass;
+    }
+#endif
+
+    ret = true;
+
+fail:
+#if AOT_RISCV_TARGET != 0
+    if (module->riscv_pcrel_hi20_map) {
+        bh_hash_map_destroy(module->riscv_pcrel_hi20_map);
+        module->riscv_pcrel_hi20_map = NULL;
+    }
+#endif
+    return ret;
 
 check_symbol_fail:
     if (symbol != symbol_buf)
         wasm_runtime_free(symbol);
-    return false;
+    goto fail;
 }
 
 static bool
@@ -4651,6 +4701,13 @@ aot_unload(AOTModule *module)
             wasm_runtime_free(got_item);
             got_item = got_item_next;
         }
+    }
+#endif
+
+#if AOT_RISCV_TARGET != 0
+    if (module->riscv_pcrel_hi20_map) {
+        bh_hash_map_destroy(module->riscv_pcrel_hi20_map);
+        module->riscv_pcrel_hi20_map = NULL;
     }
 #endif
 
