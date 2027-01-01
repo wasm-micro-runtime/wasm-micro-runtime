@@ -145,10 +145,12 @@ check_buf1(const uint8 *buf, const uint8 *buf_end, uint32 length,
 #define skip_leb_align(p, p_end) skip_leb(p)
 #else
 /* Skip the following memidx if applicable */
-#define skip_leb_align(p, p_end)       \
-    do {                               \
-        if (*p++ & OPT_MEMIDX_FLAG)    \
-            skip_leb_uint32(p, p_end); \
+#define skip_leb_align(p, p_end)                       \
+    do {                                               \
+        bool has_memidx = (*p & OPT_MEMIDX_FLAG) != 0; \
+        skip_leb_uint32(p, p_end);                     \
+        if (has_memidx)                                \
+            skip_leb_uint32(p, p_end);                 \
     } while (0)
 #endif
 
@@ -8380,14 +8382,13 @@ wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
             {
                 uint32 opcode1;
 
-                /* atomic_op (u32_leb) + memarg (2 u32_leb) */
                 read_leb_uint32(p, p_end, opcode1);
                 /* opcode1 was checked in wasm_loader_prepare_bytecode and
                    is no larger than UINT8_MAX */
                 opcode = (uint8)opcode1;
 
                 if (opcode != WASM_OP_ATOMIC_FENCE) {
-                    skip_leb_uint32(p, p_end);     /* align */
+                    skip_leb_align(p, p_end);      /* align and memidx */
                     skip_leb_mem_offset(p, p_end); /* offset */
                 }
                 else {
@@ -16935,7 +16936,7 @@ re_scan:
 #endif
                 if (opcode1 != WASM_OP_ATOMIC_FENCE) {
                     CHECK_MEMORY();
-                    pb_read_leb_uint32(p, p_end, align);          /* align */
+                    pb_read_leb_memarg(p, p_end, align);          /* align */
                     pb_read_leb_mem_offset(p, p_end, mem_offset); /* offset */
                     if (!check_memory_align_equal(opcode1, align, error_buf,
                                                   error_buf_size)) {
