@@ -1018,7 +1018,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint32)(*(uint8 *)maddr);                       \
+            readv = SHARED_MEMORY_READ_ONCE(uint8, maddr);           \
             *(uint8 *)maddr = (uint8)(readv op sval);                \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -1027,7 +1027,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint32)LOAD_U16(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint16, maddr);          \
             STORE_U16(maddr, (uint16)(readv op sval));               \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -1036,7 +1036,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = LOAD_I32(maddr);                                 \
+            readv = SHARED_MEMORY_READ_ONCE(uint32, maddr);          \
             STORE_U32(maddr, readv op sval);                         \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -1058,7 +1058,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)(*(uint8 *)maddr);                       \
+            readv = SHARED_MEMORY_READ_ONCE(uint8, maddr);           \
             *(uint8 *)maddr = (uint8)(readv op sval);                \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -1067,7 +1067,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)LOAD_U16(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint16, maddr);          \
             STORE_U16(maddr, (uint16)(readv op sval));               \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -1076,7 +1076,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)LOAD_U32(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint32, maddr);          \
             STORE_U32(maddr, (uint32)(readv op sval));               \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -1086,7 +1086,7 @@ trunc_f64_to_int(WASMModuleInstance *module, uint32 *frame_sp, float64 src_min,
             CHECK_ATOMIC_MEMORY_ACCESS();                            \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)LOAD_I64(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint64, maddr);          \
             op_result = readv op sval;                               \
             STORE_I64(maddr, op_result);                             \
             shared_memory_unlock(memory);                            \

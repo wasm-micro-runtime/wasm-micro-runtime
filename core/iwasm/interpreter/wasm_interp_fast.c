@@ -635,7 +635,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(1);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint32)(*(uint8 *)maddr);                       \
+            readv = SHARED_MEMORY_READ_ONCE(uint8, maddr);           \
             *(uint8 *)maddr = (uint8)(readv op sval);                \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -644,7 +644,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(2);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint32)LOAD_U16(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint16, maddr);          \
             STORE_U16(maddr, (uint16)(readv op sval));               \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -653,7 +653,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(4);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = LOAD_I32(maddr);                                 \
+            readv = SHARED_MEMORY_READ_ONCE(uint32, maddr);          \
             STORE_U32(maddr, readv op sval);                         \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -675,7 +675,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(1);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)(*(uint8 *)maddr);                       \
+            readv = SHARED_MEMORY_READ_ONCE(uint8, maddr);           \
             *(uint8 *)maddr = (uint8)(readv op sval);                \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -684,7 +684,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(2);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)LOAD_U16(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint16, maddr);          \
             STORE_U16(maddr, (uint16)(readv op sval));               \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -693,7 +693,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(4);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)LOAD_U32(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint32, maddr);          \
             STORE_U32(maddr, (uint32)(readv op sval));               \
             shared_memory_unlock(memory);                            \
         }                                                            \
@@ -703,7 +703,7 @@ wasm_interp_get_frame_ref(WASMInterpFrame *frame)
             CHECK_ATOMIC_MEMORY_ACCESS(8);                           \
                                                                      \
             shared_memory_lock(memory);                              \
-            readv = (uint64)LOAD_I64(maddr);                         \
+            readv = SHARED_MEMORY_READ_ONCE(uint64, maddr);          \
             op_result = readv op sval;                               \
             STORE_I64(maddr, op_result);                             \
             shared_memory_unlock(memory);                            \

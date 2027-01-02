@@ -14,6 +14,10 @@
 extern "C" {
 #endif
 
+/* Read the value only once: after a plain read, the compiler may read the
+   address again and get what another thread has stored in between */
+#define SHARED_MEMORY_READ_ONCE(type, addr) (*(volatile type *)(addr))
+
 extern korp_mutex g_shared_memory_lock;
 
 bool
