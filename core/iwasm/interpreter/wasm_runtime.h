@@ -672,6 +672,11 @@ wasm_enlarge_memory_with_idx(WASMModuleInstance *module_inst,
                              uint32 inc_page_count, uint32 memidx);
 
 bool
+wasm_enlarge_memory_with_prev(WASMModuleInstance *module_inst,
+                              uint32 inc_page_count, uint32 memidx,
+                              uint32 *p_prev_page_count);
+
+bool
 wasm_call_indirect(WASMExecEnv *exec_env, uint32 tbl_idx, uint32 elem_idx,
                    uint32 argc, uint32 argv[]);
 

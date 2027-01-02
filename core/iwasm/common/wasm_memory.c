@@ -1670,14 +1670,15 @@ wasm_mmap_linear_memory(uint64 map_size, uint64 commit_size)
 
 static bool
 wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
-                             WASMMemoryInstance *memory, uint32 inc_page_count)
+                             WASMMemoryInstance *memory, uint32 inc_page_count,
+                             uint32 *p_prev_page_count)
 {
 #if WASM_ENABLE_SHARED_HEAP != 0
     WASMSharedHeap *shared_heap;
 #endif
     uint8 *memory_data_old, *memory_data_new, *heap_data_old;
     uint32 num_bytes_per_page, heap_size;
-    uint32 cur_page_count, max_page_count, total_page_count;
+    uint32 cur_page_count = 0, max_page_count, total_page_count;
     uint64 total_size_old = 0, total_size_new;
     bool ret = true, full_size_mmaped;
     enlarge_memory_error_reason_t failure_reason = INTERNAL_ERROR;
@@ -1707,9 +1708,12 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
     total_page_count = inc_page_count + cur_page_count;
     total_size_new = num_bytes_per_page * (uint64)total_page_count;
 
-    if (inc_page_count <= 0)
+    if (inc_page_count <= 0) {
         /* No need to enlarge memory */
+        if (p_prev_page_count)
+            *p_prev_page_count = cur_page_count;
         return true;
+    }
 
     if (total_page_count < cur_page_count) { /* integer overflow */
         ret = false;
@@ -1847,6 +1851,9 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
     wasm_runtime_set_mem_bound_check_bytes(memory, total_size_new);
 
 return_func:
+    if (ret && p_prev_page_count)
+        *p_prev_page_count = cur_page_count;
+
     if (!ret && module && enlarge_memory_error_cb) {
         WASMExecEnv *exec_env = NULL;
 
@@ -1900,27 +1907,8 @@ wasm_runtime_set_enlarge_mem_error_callback(
 }
 
 bool
-wasm_enlarge_memory(WASMModuleInstance *module, uint32 inc_page_count)
-{
-    bool ret = false;
-
-    if (module->memory_count > 0) {
-#if WASM_ENABLE_SHARED_MEMORY != 0
-        shared_memory_lock(module->memories[0]);
-#endif
-        ret = wasm_enlarge_memory_internal((WASMModuleInstanceCommon *)module,
-                                           module->memories[0], inc_page_count);
-#if WASM_ENABLE_SHARED_MEMORY != 0
-        shared_memory_unlock(module->memories[0]);
-#endif
-    }
-
-    return ret;
-}
-
-bool
-wasm_enlarge_memory_with_idx(WASMModuleInstance *module, uint32 inc_page_count,
-                             uint32 memidx)
+wasm_enlarge_memory_with_prev(WASMModuleInstance *module, uint32 inc_page_count,
+                              uint32 memidx, uint32 *p_prev_page_count)
 {
     bool ret = false;
 
@@ -1930,13 +1918,26 @@ wasm_enlarge_memory_with_idx(WASMModuleInstance *module, uint32 inc_page_count,
 #endif
         ret = wasm_enlarge_memory_internal((WASMModuleInstanceCommon *)module,
                                            module->memories[memidx],
-                                           inc_page_count);
+                                           inc_page_count, p_prev_page_count);
 #if WASM_ENABLE_SHARED_MEMORY != 0
         shared_memory_unlock(module->memories[memidx]);
 #endif
     }
 
     return ret;
+}
+
+bool
+wasm_enlarge_memory(WASMModuleInstance *module, uint32 inc_page_count)
+{
+    return wasm_enlarge_memory_with_prev(module, inc_page_count, 0, NULL);
+}
+
+bool
+wasm_enlarge_memory_with_idx(WASMModuleInstance *module, uint32 inc_page_count,
+                             uint32 memidx)
+{
+    return wasm_enlarge_memory_with_prev(module, inc_page_count, memidx, NULL);
 }
 
 WASMMemoryInstance *
@@ -2028,8 +2029,8 @@ wasm_memory_enlarge(WASMMemoryInstance *memory, uint64 inc_page_count)
 #if WASM_ENABLE_SHARED_MEMORY != 0
         shared_memory_lock(memory);
 #endif
-        ret =
-            wasm_enlarge_memory_internal(NULL, memory, (uint32)inc_page_count);
+        ret = wasm_enlarge_memory_internal(NULL, memory, (uint32)inc_page_count,
+                                           NULL);
 #if WASM_ENABLE_SHARED_MEMORY != 0
         shared_memory_unlock(memory);
 #endif

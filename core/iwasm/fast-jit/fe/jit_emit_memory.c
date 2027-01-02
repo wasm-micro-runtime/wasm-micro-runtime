@@ -586,34 +586,38 @@ fail:
     return false;
 }
 
+static int32
+jit_enlarge_memory(WASMModuleInstance *module, uint32 inc_page_count)
+{
+    uint32 prev_page_count = 0;
+
+    if (!wasm_enlarge_memory_with_prev(module, inc_page_count, 0,
+                                       &prev_page_count)) {
+        return -1;
+    }
+
+    return (int32)prev_page_count;
+}
+
 bool
 jit_compile_op_memory_grow(JitCompContext *cc, uint32 mem_idx)
 {
-    JitReg grow_res, res;
-    JitReg prev_page_count, inc_page_count, args[2];
+    JitReg res, inc_page_count, args[2];
 
-    /* Get current page count as prev_page_count */
-    prev_page_count = get_cur_page_count_reg(cc->jit_frame, mem_idx);
+    (void)mem_idx;
 
-    /* Call wasm_enlarge_memory */
+    /* Call jit_enlarge_memory */
     POP_I32(inc_page_count);
 
-    grow_res = jit_cc_new_reg_I32(cc);
+    res = jit_cc_new_reg_I32(cc);
     args[0] = get_module_inst_reg(cc->jit_frame);
     args[1] = inc_page_count;
 
     /* TODO: multi-memory wasm_enlarge_memory_with_idx() */
-    if (!jit_emit_callnative(cc, wasm_enlarge_memory, grow_res, args, 2)) {
+    if (!jit_emit_callnative(cc, jit_enlarge_memory, res, args, 2)) {
         goto fail;
     }
-    /* Convert bool to uint32 */
-    GEN_INSN(AND, grow_res, grow_res, NEW_CONST(I32, 0xFF));
 
-    /* return different values according to memory.grow result */
-    res = jit_cc_new_reg_I32(cc);
-    GEN_INSN(CMP, cc->cmp_reg, grow_res, NEW_CONST(I32, 0));
-    GEN_INSN(SELECTNE, res, cc->cmp_reg, prev_page_count,
-             NEW_CONST(I32, (int32)-1));
     PUSH_I32(res);
 
     /* Ensure a refresh in next get memory related registers */

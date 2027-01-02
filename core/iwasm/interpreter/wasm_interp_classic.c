@@ -4700,19 +4700,18 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
             HANDLE_OP(WASM_OP_MEMORY_GROW)
             {
-                uint32 mem_idx, prev_page_count;
+                uint32 mem_idx, prev_page_count = 0;
                 mem_offset_t delta;
 
                 read_leb_memidx(frame_ip, frame_ip_end, mem_idx);
-                prev_page_count = memory->cur_page_count;
                 delta = POP_PAGE_COUNT();
 
                 if (
 #if WASM_ENABLE_MEMORY64 != 0
                     delta > UINT32_MAX ||
 #endif
-                    !wasm_enlarge_memory_with_idx(module, (uint32)delta,
-                                                  mem_idx)) {
+                    !wasm_enlarge_memory_with_prev(module, (uint32)delta,
+                                                   mem_idx, &prev_page_count)) {
                     /* failed to memory.grow, return -1 */
                     PUSH_PAGE_COUNT(-1);
                 }

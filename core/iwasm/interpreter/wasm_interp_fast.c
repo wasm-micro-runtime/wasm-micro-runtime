@@ -3985,15 +3985,15 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
             HANDLE_OP(WASM_OP_MEMORY_GROW)
             {
-                uint32 reserved, delta,
-                    prev_page_count = memory->cur_page_count;
+                uint32 reserved, delta, prev_page_count = 0;
 
                 addr1 = GET_OFFSET();
                 addr_ret = GET_OFFSET();
                 delta = (uint32)frame_lp[addr1];
 
                 /* TODO: multi-memory wasm_enlarge_memory_with_idx() */
-                if (!wasm_enlarge_memory(module, delta)) {
+                if (!wasm_enlarge_memory_with_prev(module, delta, 0,
+                                                   &prev_page_count)) {
                     /* failed to memory.grow, return -1 */
                     frame_lp[addr_ret] = -1;
                 }
